@@ -1,0 +1,71 @@
+name: iOS Build
+
+# push / PR / 手動実行で、署名なしのシミュレーター向けビルドを行い
+# コンパイルが通ることを確認するワークフロー。
+#
+# 注意:
+# - 生成される .app はシミュレーター用で、実機 iPhone にはインストールできない。
+# - 実機配布（TestFlight 等）には Apple Developer の証明書と
+#   プロビジョニングプロファイルを使った署名ジョブが別途必要。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# 同じブランチで新しい実行が始まったら、古い実行はキャンセルする。
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (iOS Simulator, unsigned)
+    # macos-14 は 2026-11-02 に廃止済みのため使わない。
+    # macos-15 イメージの既定 Xcode は 16.4（下で明示的に固定する）。
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Select Xcode 16.4
+        run: sudo xcode-select -s /Applications/Xcode_16.4.app
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project ProStampCamera.xcodeproj \
+            -scheme ProStampCamera \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee build.log
+
+      - name: Upload simulator app
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ProStampCamera-simulator-app
+          path: build/DerivedData/Build/Products/Debug-iphonesimulator/ProStampCamera.app
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 14

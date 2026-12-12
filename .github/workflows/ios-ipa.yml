@@ -1,0 +1,237 @@
+name: iOS IPA
+
+# IPA をビルドするワークフロー。2つのモードがある。
+#
+# unsigned（既定）:
+#   Apple Developer アカウント不要。署名なし IPA を作る。
+#   そのままでは実機にインストールできないが、AltStore / SideStore 等で
+#   再署名して入れる用途に使える。
+#
+# signed:
+#   証明書とプロビジョニングプロファイルを Secrets に登録すると、
+#   署名済み IPA（実機インストール / TestFlight 提出用）を作る。
+#   必要な Secrets は README の「IPA ビルド」節を参照。
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "署名モード"
+        type: choice
+        options:
+          - unsigned
+          - signed
+        default: unsigned
+      export_method:
+        description: "signed 時の書き出し方法"
+        type: choice
+        options:
+          - development
+          - ad-hoc
+          - app-store-connect
+        default: development
+      bundle_id:
+        description: "Bundle Identifier（signed 時はプロファイルと一致させる）"
+        type: string
+        default: com.example.ProStampCamera
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-ipa:
+    name: Build IPA
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      MODE: ${{ inputs.mode || 'unsigned' }}
+      EXPORT_METHOD: ${{ inputs.export_method || 'development' }}
+      BUNDLE_ID: ${{ inputs.bundle_id || 'com.example.ProStampCamera' }}
+      ARCHIVE_PATH: build/ProStampCamera.xcarchive
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Select Xcode 16.4
+        run: sudo xcode-select -s /Applications/Xcode_16.4.app
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Validate signing secrets
+        if: env.MODE == 'signed'
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.BUILD_PROVISION_PROFILE_BASE64 }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          missing=0
+          for name in BUILD_CERTIFICATE_BASE64 P12_PASSWORD \
+                      BUILD_PROVISION_PROFILE_BASE64 KEYCHAIN_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Secret $name が未登録です。README の「IPA ビルド」節を参照してください。"
+              missing=1
+            fi
+          done
+          exit $missing
+
+      - name: Install certificate and provisioning profile
+        if: env.MODE == 'signed'
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.BUILD_PROVISION_PROFILE_BASE64 }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          CERTIFICATE_PATH="$RUNNER_TEMP/certificate.p12"
+          PROFILE_PATH="$RUNNER_TEMP/profile.mobileprovision"
+          KEYCHAIN_PATH="$RUNNER_TEMP/signing.keychain-db"
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+
+          python3 - <<'PY'
+          import base64, os, pathlib
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          (temp / "certificate.p12").write_bytes(
+              base64.b64decode(os.environ["BUILD_CERTIFICATE_BASE64"]))
+          (temp / "profile.mobileprovision").write_bytes(
+              base64.b64decode(os.environ["BUILD_PROVISION_PROFILE_BASE64"]))
+          PY
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERTIFICATE_PATH" -P "$P12_PASSWORD" \
+            -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: \
+            -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+          PROFILE_UUID=$(security cms -D -i "$PROFILE_PATH" | plutil -extract UUID raw -)
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp "$PROFILE_PATH" \
+            "$HOME/Library/MobileDevice/Provisioning Profiles/$PROFILE_UUID.mobileprovision"
+          echo "PROFILE_UUID=$PROFILE_UUID" >> "$GITHUB_ENV"
+
+          SIGNING_IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" \
+            | sed -n 's/.*"\(.*\)".*/\1/p' | head -n 1)
+          if [ -z "$SIGNING_IDENTITY" ]; then
+            echo "::error::キーチェーンに署名 ID が見つかりません。証明書を確認してください。"
+            exit 1
+          fi
+          echo "Signing identity: $SIGNING_IDENTITY"
+          echo "SIGNING_IDENTITY=$SIGNING_IDENTITY" >> "$GITHUB_ENV"
+
+      - name: Archive (unsigned)
+        if: env.MODE == 'unsigned'
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild archive \
+            -project ProStampCamera.xcodeproj \
+            -scheme ProStampCamera \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$ARCHIVE_PATH" \
+            PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            2>&1 | tee build.log
+
+      - name: Archive (signed)
+        if: env.MODE == 'signed'
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild archive \
+            -project ProStampCamera.xcodeproj \
+            -scheme ProStampCamera \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$ARCHIVE_PATH" \
+            PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="$SIGNING_IDENTITY" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_UUID" \
+            2>&1 | tee build.log
+
+      - name: Package unsigned IPA
+        if: env.MODE == 'unsigned'
+        run: |
+          APP_PATH="$ARCHIVE_PATH/Products/Applications/ProStampCamera.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "::error::アーカイブ内に .app が見つかりません: $APP_PATH"
+            exit 1
+          fi
+          rm -rf build/Payload build/ipa
+          mkdir -p build/Payload build/ipa
+          cp -R "$APP_PATH" build/Payload/
+          (cd build && zip -qry ipa/ProStampCamera-unsigned.ipa Payload)
+          ls -lh build/ipa
+
+      - name: Export signed IPA
+        if: env.MODE == 'signed'
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          mkdir -p build/ipa
+          python3 - <<'PY'
+          import os, plistlib, pathlib
+          options = {
+              "method": os.environ["EXPORT_METHOD"],
+              "teamID": os.environ["APPLE_TEAM_ID"],
+              "signingStyle": "manual",
+              "signingCertificate": os.environ["SIGNING_IDENTITY"],
+              "provisioningProfiles": {
+                  os.environ["BUNDLE_ID"]: os.environ["PROFILE_UUID"],
+              },
+              "stripSwiftSymbols": True,
+              "compileBitcode": False,
+          }
+          pathlib.Path("build/ExportOptions.plist").write_bytes(
+              plistlib.dumps(options))
+          PY
+          set -o pipefail
+          xcodebuild -exportArchive \
+            -archivePath "$ARCHIVE_PATH" \
+            -exportPath build/ipa \
+            -exportOptionsPlist build/ExportOptions.plist \
+            2>&1 | tee -a build.log
+          ls -lh build/ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: ProStampCamera-ipa-${{ env.MODE }}
+          path: build/ipa/*.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ipa-build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Clean up keychain
+        if: always() && env.MODE == 'signed'
+        run: |
+          if [ -n "$KEYCHAIN_PATH" ] && [ -f "$KEYCHAIN_PATH" ]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
