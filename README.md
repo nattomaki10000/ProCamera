@@ -1,4 +1,4 @@
-# ProStamp Camera（仮）
+# Pro Camera（仮）
 
 一眼レフのようなマニュアル撮影（シャッタースピード・ISO）と、
 撮影後に「あり／なし」やデザインを切り替えて書き出せる
@@ -10,10 +10,10 @@
 
 ## 動かし方
 
-1. Mac で `ProStampCamera.xcodeproj` を開く
-2. ターゲット `ProStampCamera` の Signing & Capabilities で
+1. Mac で `ProCamera.xcodeproj` を開く
+2. ターゲット `ProCamera` の Signing & Capabilities で
    自分の Team を選び、Bundle Identifier を自分のものに変更する
-   （初期値: `com.example.ProStampCamera`）
+   （初期値: `com.nattomaki10000.ProCamera`）
 3. 実機 iPhone を接続して Run する
    - シミュレーターにはカメラがないため、撮影機能は実機必須
    - 初回起動時にカメラ許可、初回保存時に写真ライブラリ追加の許可を求められる
@@ -62,7 +62,7 @@
 リポジトリのルートにこのフォルダの中身を置いて push すると、
 macOS ランナー上で署名なしシミュレーター向けビルドが走り、
 コンパイル確認と `.app`（シミュレーター用）のアーティファクト保存を行う。
-共有スキーム `ProStampCamera.xcscheme` も同梱済み。
+共有スキーム `ProCamera.xcscheme` も同梱済み。
 
 ## IPA ビルド
 
@@ -72,7 +72,7 @@ push すると IPA をビルドしてアーティファクトに保存する。
 
 ### unsigned モード（既定・アカウント不要）
 
-署名なし IPA（`ProStampCamera-unsigned.ipa`）を作る。
+署名なし IPA（`ProCamera-unsigned.ipa`）を作る。
 そのままでは実機にインストールできないが、AltStore / SideStore 等で
 再署名して入れる用途に使える。
 
@@ -109,8 +109,8 @@ base64 -i profile.mobileprovision | pbcopy
 ## ファイル構成
 
 ```
-ProStampCamera/
-├── ProStampCameraApp.swift   アプリ入口
+ProCamera/
+├── ProCameraApp.swift   アプリ入口
 ├── ContentView.swift         撮影画面
 ├── PreviewExportView.swift   プレビュー・書き出し画面
 ├── CameraManager.swift       セッション・手動制御・RAW・ピーキング・ヒストグラム

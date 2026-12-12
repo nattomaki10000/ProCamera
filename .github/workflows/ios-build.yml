@@ -44,8 +44,8 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild \
-            -project ProStampCamera.xcodeproj \
-            -scheme ProStampCamera \
+            -project ProCamera.xcodeproj \
+            -scheme ProCamera \
             -configuration Debug \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build/DerivedData \
@@ -56,8 +56,8 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v7
         with:
-          name: ProStampCamera-simulator-app
-          path: build/DerivedData/Build/Products/Debug-iphonesimulator/ProStampCamera.app
+          name: ProCamera-simulator-app
+          path: build/DerivedData/Build/Products/Debug-iphonesimulator/Pro Camera.app
           if-no-files-found: error
           retention-days: 14
 

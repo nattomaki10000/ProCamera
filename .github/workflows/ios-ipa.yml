@@ -33,7 +33,7 @@ on:
       bundle_id:
         description: "Bundle Identifier（signed 時はプロファイルと一致させる）"
         type: string
-        default: com.example.ProStampCamera
+        default: com.nattomaki10000.ProCamera
   push:
     tags:
       - "v*"
@@ -53,8 +53,8 @@ jobs:
     env:
       MODE: ${{ inputs.mode || 'unsigned' }}
       EXPORT_METHOD: ${{ inputs.export_method || 'development' }}
-      BUNDLE_ID: ${{ inputs.bundle_id || 'com.example.ProStampCamera' }}
-      ARCHIVE_PATH: build/ProStampCamera.xcarchive
+      BUNDLE_ID: ${{ inputs.bundle_id || 'com.nattomaki10000.ProCamera' }}
+      ARCHIVE_PATH: build/ProCamera.xcarchive
 
     steps:
       - name: Checkout
@@ -137,8 +137,8 @@ jobs:
           set -o pipefail
           mkdir -p build
           xcodebuild archive \
-            -project ProStampCamera.xcodeproj \
-            -scheme ProStampCamera \
+            -project ProCamera.xcodeproj \
+            -scheme ProCamera \
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath "$ARCHIVE_PATH" \
@@ -156,8 +156,8 @@ jobs:
           set -o pipefail
           mkdir -p build
           xcodebuild archive \
-            -project ProStampCamera.xcodeproj \
-            -scheme ProStampCamera \
+            -project ProCamera.xcodeproj \
+            -scheme ProCamera \
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath "$ARCHIVE_PATH" \
@@ -171,7 +171,7 @@ jobs:
       - name: Package unsigned IPA
         if: env.MODE == 'unsigned'
         run: |
-          APP_PATH="$ARCHIVE_PATH/Products/Applications/ProStampCamera.app"
+          APP_PATH="$ARCHIVE_PATH/Products/Applications/Pro Camera.app"
           if [ ! -d "$APP_PATH" ]; then
             echo "::error::アーカイブ内に .app が見つかりません: $APP_PATH"
             exit 1
@@ -179,7 +179,7 @@ jobs:
           rm -rf build/Payload build/ipa
           mkdir -p build/Payload build/ipa
           cp -R "$APP_PATH" build/Payload/
-          (cd build && zip -qry ipa/ProStampCamera-unsigned.ipa Payload)
+          (cd build && zip -qry ipa/ProCamera-unsigned.ipa Payload)
           ls -lh build/ipa
 
       - name: Export signed IPA
@@ -215,7 +215,7 @@ jobs:
       - name: Upload IPA
         uses: actions/upload-artifact@v7
         with:
-          name: ProStampCamera-ipa-${{ env.MODE }}
+          name: ProCamera-ipa-${{ env.MODE }}
           path: build/ipa/*.ipa
           if-no-files-found: error
           retention-days: 30
