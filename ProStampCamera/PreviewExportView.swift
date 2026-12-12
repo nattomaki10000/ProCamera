@@ -96,7 +96,7 @@ struct PreviewExportView: View {
                     .tint(.orange)
                 if photo.dngData != nil {
                     Label("\(photo.format.label)（DNG）も無加工で保存されます",
-                          systemImage: "doc.badge.gearshape")
+                          systemImage: "doc.fill")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

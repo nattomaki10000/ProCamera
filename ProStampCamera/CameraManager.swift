@@ -10,6 +10,20 @@ struct LensOption: Identifiable, Equatable {
     let stampText: String   // スタンプ印字用
 }
 
+extension AVCaptureConnection {
+    /// 縦持ちに合わせる。videoRotationAngle は iOS 17 以降のため、
+    /// iOS 16 では旧来の videoOrientation を使う。
+    func applyPortraitRotation() {
+        if #available(iOS 17.0, *) {
+            if isVideoRotationAngleSupported(90) {
+                videoRotationAngle = 90
+            }
+        } else if isVideoOrientationSupported {
+            videoOrientation = .portrait
+        }
+    }
+}
+
 /// プレビューフレームの受け渡し口。
 /// 毎フレーム SwiftUI の状態を更新すると重いため、ビューへ直接渡す。
 final class FrameStore {
@@ -200,10 +214,7 @@ final class CameraManager: NSObject, ObservableObject {
             if session.canAddOutput(videoOutput) {
                 session.addOutput(videoOutput)
             }
-            if let connection = videoOutput.connection(with: .video),
-               connection.isVideoRotationAngleSupported(90) {
-                connection.videoRotationAngle = 90  // 縦持ち
-            }
+            videoOutput.connection(with: .video)?.applyPortraitRotation()
         } catch {
             publishError("カメラの初期化に失敗しました: \(error.localizedDescription)")
         }
@@ -270,10 +281,7 @@ final class CameraManager: NSObject, ObservableObject {
                 } else if let oldInput = self.currentInput {
                     self.session.addInput(oldInput)
                 }
-                if let connection = self.videoOutput.connection(with: .video),
-                   connection.isVideoRotationAngleSupported(90) {
-                    connection.videoRotationAngle = 90
-                }
+                self.videoOutput.connection(with: .video)?.applyPortraitRotation()
                 self.session.commitConfiguration()
             } catch {
                 self.publishError("レンズの切り替えに失敗しました: \(error.localizedDescription)")
@@ -505,10 +513,7 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     private func captureStillPhoto() {
-        if let connection = photoOutput.connection(with: .video),
-           connection.isVideoRotationAngleSupported(90) {
-            connection.videoRotationAngle = 90  // 縦持ち
-        }
+        photoOutput.connection(with: .video)?.applyPortraitRotation()
 
         let format = isFormatAvailable(captureFormat) ? captureFormat : .jpeg
         let settings: AVCapturePhotoSettings

@@ -4,8 +4,8 @@
 撮影後に「あり／なし」やデザインを切り替えて書き出せる
 非破壊タイムスタンプを両立した iPhone 専用カメラアプリ。
 
-- 対応OS: iOS 17.0 以降
-- 開発環境: Mac / Xcode 15 以降 / Swift / SwiftUI / AVFoundation
+- 対応OS: iOS 16.0 以降
+- 開発環境: Mac / Xcode 14 以降（CI は Xcode 16.4） / Swift / SwiftUI / AVFoundation
 - 画面は縦持ち固定（v0.2）
 
 ## 動かし方
