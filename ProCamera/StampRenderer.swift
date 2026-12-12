@@ -1,4 +1,5 @@
 import Photos
+import SwiftUI
 import UIKit
 
 /// タイムスタンプを画像へ焼き込む処理と、写真ライブラリへの保存。
@@ -18,8 +19,9 @@ enum StampRenderer {
             base.draw(in: CGRect(origin: .zero, size: base.size))
 
             let fontSize = max(30, base.size.width * 0.030)
-            let font = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .semibold)
-            let attributes = textAttributes(style: settings.style, font: font)
+            let font = settings.font.uiFont(ofSize: fontSize)
+            let attributes = textAttributes(style: settings.style, font: font,
+                                            color: UIColor(settings.timestampColor))
 
             let lineHeight = font.lineHeight * 1.15
             let marginX = base.size.width * 0.04
@@ -43,17 +45,18 @@ enum StampRenderer {
     }
 
     private static func textAttributes(style: StampStyle,
-                                       font: UIFont) -> [NSAttributedString.Key: Any] {
+                                       font: UIFont,
+                                       color: UIColor) -> [NSAttributedString.Key: Any] {
         switch style {
         case .classic:
-            // フィルムカメラのデート印字のようなオレンジ発光。
+            // フィルムカメラのデート印字のような発光。色は設定で変更できる。
             let shadow = NSShadow()
-            shadow.shadowColor = UIColor(red: 1.0, green: 0.35, blue: 0.0, alpha: 0.9)
+            shadow.shadowColor = color.withAlphaComponent(0.9)
             shadow.shadowBlurRadius = font.pointSize * 0.35
             shadow.shadowOffset = .zero
             return [
                 .font: font,
-                .foregroundColor: UIColor(red: 1.0, green: 0.55, blue: 0.10, alpha: 1.0),
+                .foregroundColor: color,
                 .shadow: shadow
             ]
         case .mono:
@@ -116,6 +119,110 @@ enum PhotoLibrarySaver {
             } else {
                 request.addResource(with: .photo, data: jpegData, options: nil)
             }
+        }
+    }
+}
+
+/// アプリ内に保存した写真の記録。
+struct InAppPhoto: Identifiable, Codable {
+    let id: UUID
+    let date: Date
+    let fileName: String
+    let dngFileName: String?
+    let shutterSpeedText: String
+    let isoText: String
+    let lensText: String
+}
+
+/// アプリ内保存（Documents/InAppPhotos）。カメラロールには出さない。
+enum AppPhotoStore {
+    private static var directory: URL {
+        let documents = FileManager.default.urls(for: .documentDirectory,
+                                                 in: .userDomainMask)[0]
+        return documents.appendingPathComponent("InAppPhotos", isDirectory: true)
+    }
+
+    private static var indexURL: URL {
+        directory.appendingPathComponent("index.json")
+    }
+
+    static func loadAll() -> [InAppPhoto] {
+        guard let data = try? Data(contentsOf: indexURL),
+              let photos = try? JSONDecoder().decode([InAppPhoto].self, from: data)
+        else { return [] }
+        return photos.sorted { $0.date > $1.date }
+    }
+
+    static func image(for photo: InAppPhoto) -> UIImage? {
+        UIImage(contentsOfFile: directory.appendingPathComponent(photo.fileName).path)
+    }
+
+    static func latestImage() -> UIImage? {
+        loadAll().first.flatMap(image(for:))
+    }
+
+    @discardableResult
+    static func save(image: UIImage, dngData: Data?,
+                     metadata: CapturedPhotoData) throws -> InAppPhoto {
+        try FileManager.default.createDirectory(at: directory,
+                                                withIntermediateDirectories: true)
+        let id = UUID()
+        let fileName = "\(id.uuidString).jpg"
+        guard let jpeg = image.jpegData(compressionQuality: 0.95) else {
+            throw PhotoLibrarySaver.SaveError.encodingFailed
+        }
+        try jpeg.write(to: directory.appendingPathComponent(fileName))
+
+        var dngFileName: String?
+        if let dngData {
+            dngFileName = "\(id.uuidString).dng"
+            try dngData.write(to: directory.appendingPathComponent(dngFileName!))
+        }
+
+        let record = InAppPhoto(
+            id: id,
+            date: metadata.timestamp,
+            fileName: fileName,
+            dngFileName: dngFileName,
+            shutterSpeedText: metadata.shutterSpeedText,
+            isoText: metadata.isoText,
+            lensText: metadata.lensText
+        )
+        var photos = loadAll()
+        photos.append(record)
+        let data = try JSONEncoder().encode(photos)
+        try data.write(to: indexURL, options: .atomic)
+        return record
+    }
+
+    static func delete(_ photo: InAppPhoto) {
+        try? FileManager.default.removeItem(
+            at: directory.appendingPathComponent(photo.fileName))
+        if let dngFileName = photo.dngFileName {
+            try? FileManager.default.removeItem(
+                at: directory.appendingPathComponent(dngFileName))
+        }
+        let photos = loadAll().filter { $0.id != photo.id }
+        if let data = try? JSONEncoder().encode(photos) {
+            try? data.write(to: indexURL, options: .atomic)
+        }
+    }
+}
+
+/// 保存先（カメラロール / アプリ内）に応じて写真を保存する共通処理。
+enum PhotoSaveService {
+    static func save(photo: CapturedPhotoData,
+                     settings: StampSettings,
+                     destination: SaveDestination) async throws {
+        let image = settings.isEnabled
+            ? StampRenderer.render(photo: photo, settings: settings)
+            : photo.rawImage
+        switch destination {
+        case .cameraRoll:
+            try await PhotoLibrarySaver.save(image, dngData: photo.dngData)
+        case .inApp:
+            try AppPhotoStore.save(image: image, dngData: photo.dngData,
+                                   metadata: photo)
         }
     }
 }

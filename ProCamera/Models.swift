@@ -1,3 +1,5 @@
+import Combine
+import SwiftUI
 import UIKit
 
 enum CaptureFormat: String, CaseIterable, Identifiable {
@@ -58,10 +60,237 @@ enum StampPosition: String, CaseIterable, Identifiable {
     }
 }
 
+/// タイムスタンプのフォント。設定画面で切り替える。
+enum StampFont: String, CaseIterable, Identifiable {
+    case monospaced
+    case rounded
+    case serif
+    case sans
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .monospaced: return "等幅"
+        case .rounded: return "丸ゴシック"
+        case .serif: return "セリフ"
+        case .sans: return "ゴシック"
+        }
+    }
+
+    var swiftUIDesign: Font.Design {
+        switch self {
+        case .monospaced: return .monospaced
+        case .rounded: return .rounded
+        case .serif: return .serif
+        case .sans: return .default
+        }
+    }
+
+    func uiFont(ofSize size: CGFloat, weight: UIFont.Weight = .semibold) -> UIFont {
+        let base = UIFont.systemFont(ofSize: size, weight: weight)
+        let design: UIFontDescriptor.SystemDesign
+        switch self {
+        case .monospaced: design = .monospaced
+        case .rounded: design = .rounded
+        case .serif: design = .serif
+        case .sans: design = .default
+        }
+        guard let descriptor = base.fontDescriptor.withDesign(design) else { return base }
+        return UIFont(descriptor: descriptor, size: size)
+    }
+}
+
+/// ユーザーが入力した形式（例: YYYY/MM/DD hh:mm:ss）で日時を整形する。
+/// YYYY=年、MM=月、DD=日、HH=時(24時間)、hh=時(12時間)、mm=分、ss=秒。
+enum StampFormatFormatter {
+    static let defaultPattern = "YYYY/MM/DD HH:mm:ss"
+
+    static let presets = [
+        "YYYY/MM/DD HH:mm:ss",
+        "YYYY-MM-DD HH:mm",
+        "MM/DD/YYYY hh:mm:ss",
+        "YYYY年M月D日 HH:mm",
+        "YYYY/MM/DD",
+        "HH:mm:ss"
+    ]
+
+    static func string(from date: Date, pattern: String) -> String {
+        let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ja_JP")
+        formatter.dateFormat = dateFormatterPattern(
+            from: trimmed.isEmpty ? defaultPattern : trimmed)
+        return formatter.string(from: date)
+    }
+
+    /// YYYY / DD のような分かりやすい表記を DateFormatter の表記へ変換する。
+    /// （DateFormatter で YYYY は週年、DD は年間通算日になってしまうため）
+    private static func dateFormatterPattern(from pattern: String) -> String {
+        let tokens: [(String, String)] = [
+            ("YYYY", "yyyy"), ("yyyy", "yyyy"),
+            ("YY", "yy"), ("yy", "yy"),
+            ("MM", "MM"), ("M", "M"),
+            ("DD", "dd"), ("dd", "dd"), ("D", "d"), ("d", "d"),
+            ("HH", "HH"), ("H", "H"),
+            ("hh", "hh"), ("h", "h"),
+            ("mm", "mm"), ("m", "m"),
+            ("ss", "ss"), ("s", "s")
+        ]
+        var result = ""
+        var index = pattern.startIndex
+        while index < pattern.endIndex {
+            // '...' で囲まれた部分はそのまま文字として出す。
+            if pattern[index] == "'" {
+                if let closing = pattern[index...].dropFirst().firstIndex(of: "'") {
+                    result += pattern[index...closing]
+                    index = pattern.index(after: closing)
+                    continue
+                }
+            }
+            var matched = false
+            for (token, replacement) in tokens {
+                if pattern[index...].hasPrefix(token) {
+                    result += replacement
+                    index = pattern.index(index, offsetBy: token.count)
+                    matched = true
+                    break
+                }
+            }
+            if !matched {
+                result.append(pattern[index])
+                index = pattern.index(after: index)
+            }
+        }
+        return result
+    }
+}
+
+extension Color {
+    init(hex: String) {
+        var value: UInt64 = 0
+        Scanner(string: hex.trimmingCharacters(in: CharacterSet(charactersIn: "#")))
+            .scanHexInt64(&value)
+        self.init(
+            red: Double((value >> 16) & 0xFF) / 255,
+            green: Double((value >> 8) & 0xFF) / 255,
+            blue: Double(value & 0xFF) / 255
+        )
+    }
+
+    var hexString: String {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        UIColor(self).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        return String(format: "%02X%02X%02X",
+                      Int((red * 255).rounded()),
+                      Int((green * 255).rounded()),
+                      Int((blue * 255).rounded()))
+    }
+}
+
+/// 写真の保存先。
+enum SaveDestination: String, CaseIterable, Identifiable {
+    case cameraRoll
+    case inApp
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .cameraRoll: return "カメラロール"
+        case .inApp: return "アプリ内"
+        }
+    }
+}
+
+/// アプリ設定。UserDefaults に保存され、次回起動時も保持される。
+final class SettingsStore: ObservableObject {
+    private enum Key {
+        static let silentShutter = "procamera.silentShutter"
+        static let previewAfterCapture = "procamera.previewAfterCapture"
+        static let saveDestination = "procamera.saveDestination"
+        static let stampDateFormat = "procamera.stampDateFormat"  // 旧プリセット形式
+        static let stampFormatPattern = "procamera.stampFormatPattern"
+        static let accentColor = "procamera.accentColor"
+        static let timestampColor = "procamera.timestampColor"
+        static let timestampFont = "procamera.timestampFont"
+    }
+
+    static let defaultColorHex = "FF8C1A"  // クラシックなオレンジ
+
+    /// 無音シャッター。デフォルトは ON。
+    @Published var isSilentShutterEnabled: Bool {
+        didSet { UserDefaults.standard.set(isSilentShutterEnabled, forKey: Key.silentShutter) }
+    }
+
+    /// 撮影後にプレビュー画面を表示するか。デフォルトは ON。
+    @Published var previewAfterCapture: Bool {
+        didSet { UserDefaults.standard.set(previewAfterCapture, forKey: Key.previewAfterCapture) }
+    }
+
+    /// 写真の保存先（カメラロール / アプリ内）。
+    @Published var saveDestination: SaveDestination {
+        didSet { UserDefaults.standard.set(saveDestination.rawValue, forKey: Key.saveDestination) }
+    }
+
+    /// アプリ全体のアクセントカラー。
+    @Published var accentColor: Color {
+        didSet { UserDefaults.standard.set(accentColor.hexString, forKey: Key.accentColor) }
+    }
+
+    /// タイムスタンプのカラー。
+    @Published var timestampColor: Color {
+        didSet { UserDefaults.standard.set(timestampColor.hexString, forKey: Key.timestampColor) }
+    }
+
+    /// タイムスタンプのフォント。
+    @Published var timestampFont: StampFont {
+        didSet { UserDefaults.standard.set(timestampFont.rawValue, forKey: Key.timestampFont) }
+    }
+
+    /// タイムスタンプの形式（自由入力。例: YYYY/MM/DD hh:mm:ss）。
+    @Published var stampFormatPattern: String {
+        didSet { UserDefaults.standard.set(stampFormatPattern, forKey: Key.stampFormatPattern) }
+    }
+
+    init() {
+        let defaults = UserDefaults.standard
+        // 未設定（初回起動）なら無音 ON。
+        isSilentShutterEnabled = defaults.object(forKey: Key.silentShutter) == nil
+            ? true
+            : defaults.bool(forKey: Key.silentShutter)
+        previewAfterCapture = defaults.object(forKey: Key.previewAfterCapture) == nil
+            ? true
+            : defaults.bool(forKey: Key.previewAfterCapture)
+        saveDestination = defaults.string(forKey: Key.saveDestination)
+            .flatMap(SaveDestination.init(rawValue:)) ?? .cameraRoll
+        accentColor = Color(hex: defaults.string(forKey: Key.accentColor)
+                            ?? Self.defaultColorHex)
+        timestampColor = Color(hex: defaults.string(forKey: Key.timestampColor)
+                               ?? Self.defaultColorHex)
+        timestampFont = defaults.string(forKey: Key.timestampFont)
+            .flatMap(StampFont.init(rawValue:)) ?? .monospaced
+        if let pattern = defaults.string(forKey: Key.stampFormatPattern) {
+            stampFormatPattern = pattern
+        } else if let legacy = defaults.string(forKey: Key.stampDateFormat) {
+            // 旧プリセット形式からの移行。
+            stampFormatPattern = legacy
+                .replacingOccurrences(of: "yyyy", with: "YYYY")
+                .replacingOccurrences(of: "dd", with: "DD")
+                + " HH:mm:ss"
+        } else {
+            stampFormatPattern = StampFormatFormatter.defaultPattern
+        }
+    }
+}
+
 struct StampSettings {
     var isEnabled = true
     var style: StampStyle = .classic
     var position: StampPosition = .bottomRight
+    var formatPattern: String = StampFormatFormatter.defaultPattern
+    var timestampColor: Color = Color(hex: SettingsStore.defaultColorHex)
+    var font: StampFont = .monospaced
     var showsDate = true
     var showsShutterSpeed = true
     var showsISO = true
@@ -72,10 +301,8 @@ struct StampSettings {
         var result: [String] = []
 
         if showsDate {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "ja_JP")
-            formatter.dateFormat = "yyyy/MM/dd  HH:mm:ss"
-            result.append(formatter.string(from: photo.timestamp))
+            result.append(StampFormatFormatter.string(from: photo.timestamp,
+                                                  pattern: formatPattern))
         }
 
         var details: [String] = []

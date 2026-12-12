@@ -53,6 +53,8 @@ final class CameraManager: NSObject, ObservableObject {
     // レンズ
     @Published private(set) var availableLenses: [LensOption] = []
     @Published private(set) var selectedLensID: String?
+    @Published private(set) var cameraPosition: AVCaptureDevice.Position = .back
+    @Published var isFlashEnabled = false
 
     // フェーズ3: フォーカス / WB
     @Published private(set) var isManualFocus = false
@@ -64,7 +66,8 @@ final class CameraManager: NSObject, ObservableObject {
     @Published var isFocusPeakingEnabled = false
     @Published var isHistogramEnabled = false
     @Published private(set) var histogramBins: [Float] = Array(repeating: 0, count: 64)
-    @Published var isSilentShutterEnabled = false
+    /// デフォルトは無音。設定画面で変更でき、SettingsStore と同期される。
+    @Published var isSilentShutterEnabled = true
     @Published var captureFormat: CaptureFormat = .jpeg
     @Published private(set) var supportsRAW = false
     @Published private(set) var supportsProRAW = false
@@ -262,6 +265,9 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     private static func lensOption(for device: AVCaptureDevice) -> LensOption {
+        if device.position == .front {
+            return LensOption(id: device.uniqueID, label: "1x", stampText: "Front")
+        }
         switch device.deviceType {
         case .builtInUltraWideCamera:
             return LensOption(id: device.uniqueID, label: "0.5x", stampText: "13mm")
@@ -276,10 +282,38 @@ final class CameraManager: NSObject, ObservableObject {
     // MARK: - レンズ切り替え
 
     func selectLens(_ lens: LensOption) {
-        guard lens.id != selectedLensID else { return }
+        guard lens.id != selectedLensID,
+              let device = AVCaptureDevice(uniqueID: lens.id) else { return }
+        switchToDevice(device, lenses: availableLenses)
+    }
+
+    /// インカメ／アウトカメ切り替え。
+    func toggleCamera() {
+        let targetPosition: AVCaptureDevice.Position =
+            cameraPosition == .back ? .front : .back
+        let devices: [AVCaptureDevice]
+        if targetPosition == .front {
+            let discovery = AVCaptureDevice.DiscoverySession(
+                deviceTypes: [.builtInWideAngleCamera],
+                mediaType: .video,
+                position: .front
+            )
+            devices = discovery.devices
+        } else {
+            devices = Self.backCameras()
+        }
+        guard let device = devices.first(where: {
+            $0.deviceType == .builtInWideAngleCamera
+        }) ?? devices.first else {
+            publishError("切り替え先のカメラが見つかりませんでした。")
+            return
+        }
+        switchToDevice(device, lenses: devices.map(Self.lensOption(for:)))
+    }
+
+    private func switchToDevice(_ device: AVCaptureDevice, lenses: [LensOption]) {
         sessionQueue.async { [weak self] in
-            guard let self,
-                  let device = AVCaptureDevice(uniqueID: lens.id) else { return }
+            guard let self else { return }
             do {
                 let newInput = try AVCaptureDeviceInput(device: device)
                 self.session.beginConfiguration()
@@ -293,16 +327,24 @@ final class CameraManager: NSObject, ObservableObject {
                 } else if let oldInput = self.currentInput {
                     self.session.addInput(oldInput)
                 }
-                self.videoOutput.connection(with: .video)?.applyPortraitRotation()
+                if let connection = self.videoOutput.connection(with: .video) {
+                    connection.applyPortraitRotation()
+                    // インカメのプレビューは鏡像表示（純正カメラと同じ）。
+                    if connection.isVideoMirroringSupported {
+                        connection.isVideoMirrored = device.position == .front
+                    }
+                }
                 self.session.commitConfiguration()
             } catch {
-                self.publishError("レンズの切り替えに失敗しました: \(error.localizedDescription)")
+                self.publishError("カメラの切り替えに失敗しました: \(error.localizedDescription)")
                 return
             }
 
             let (rawSupported, proRawSupported) = self.refreshRawSupport()
             DispatchQueue.main.async {
-                self.selectedLensID = lens.id
+                self.availableLenses = lenses
+                self.selectedLensID = device.uniqueID
+                self.cameraPosition = device.position
                 self.supportsRAW = rawSupported
                 self.supportsProRAW = proRawSupported
                 if !self.isFormatAvailable(self.captureFormat) {
@@ -495,7 +537,16 @@ final class CameraManager: NSObject, ObservableObject {
             return
         }
         if isSilentShutterEnabled {
-            captureSilentFrame()
+            if isFlashEnabled, let device = currentDevice, device.hasTorch {
+                setTorch(on: true, device: device)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                    guard let self else { return }
+                    self.captureSilentFrame()
+                    self.setTorch(on: false, device: device)
+                }
+            } else {
+                captureSilentFrame()
+            }
         } else {
             captureStillPhoto()
         }
@@ -559,10 +610,25 @@ final class CameraManager: NSObject, ObservableObject {
             parts = 2
         }
 
-        settings.flashMode = .off
+        settings.flashMode = isFlashEnabled
+            && photoOutput.supportedFlashModes.contains(.on) ? .on : .off
         settings.photoQualityPrioritization = .quality
         pendingCapture = makePendingCapture(format: format, parts: parts)
         photoOutput.capturePhoto(with: settings, delegate: self)
+    }
+
+    private func setTorch(on: Bool, device: AVCaptureDevice) {
+        do {
+            try device.lockForConfiguration()
+            if on {
+                try device.setTorchModeOn(level: 1.0)
+            } else {
+                device.torchMode = .off
+            }
+            device.unlockForConfiguration()
+        } catch {
+            // トーチが使えなくても撮影自体は続行する。
+        }
     }
 
     /// 無音シャッター: 写真撮影を行わず、最新ビデオフレームを画像化する。
@@ -572,7 +638,12 @@ final class CameraManager: NSObject, ObservableObject {
         let frame = latestFrame
         latestFrameLock.unlock()
 
-        guard let frame,
+        // インカメのプレビューは鏡像のため、保存画像は反転を戻す。
+        let unmirrored = cameraPosition == .front
+            ? frame?.transformed(by: CGAffineTransform(
+                a: -1, b: 0, c: 0, d: 1, tx: frame?.extent.width ?? 0, ty: 0))
+            : frame
+        guard let frame = unmirrored,
               let cgImage = ciContext.createCGImage(frame, from: frame.extent) else {
             publishError("フレームを取得できませんでした。少し待ってからもう一度お試しください。")
             return

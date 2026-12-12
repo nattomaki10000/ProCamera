@@ -6,8 +6,16 @@ import UIKit
 struct ContentView: View {
     @StateObject private var camera = CameraManager()
     @StateObject private var level = LevelManager()
+    @StateObject private var settingsStore = SettingsStore()
     @State private var gridMode: GridMode = .thirds
     @State private var showsStampPreview = true
+    @State private var showsSettings = false
+    @State private var showsAdjustmentPanel = false
+    @State private var showsGallery = false
+    @State private var lastPhotoImage: UIImage?
+    @State private var toastMessage: String?
+
+    private var accent: Color { settingsStore.accentColor }
 
     var body: some View {
         ZStack {
@@ -21,6 +29,19 @@ struct ContentView: View {
                     camera.focus(at: point)
                 }
                 .ignoresSafeArea()
+                // 上から下スワイプで調整パネル表示、下から上スワイプで消す。
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 40)
+                        .onEnded { value in
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                if value.translation.height > 60 {
+                                    showsAdjustmentPanel = true
+                                } else if value.translation.height < -60 {
+                                    showsAdjustmentPanel = false
+                                }
+                            }
+                        }
+                )
 
                 gridOverlay
                 levelOverlay
@@ -28,30 +49,100 @@ struct ContentView: View {
                     histogramOverlay
                 }
 
-                VStack {
+                VStack(spacing: 0) {
                     topBar
+                    if showsAdjustmentPanel {
+                        adjustmentPanel
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
                     Spacer()
                     if showsStampPreview {
                         stampPreviewOverlay
                     }
-                    controlPanel
+                    lensRow
+                    bottomBar
+                }
+
+                if let toastMessage {
+                    VStack {
+                        Spacer()
+                        Text(toastMessage)
+                            .font(.subheadline.bold())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(Color.black.opacity(0.7), in: Capsule())
+                            .padding(.bottom, 120)
+                    }
+                    .transition(.opacity)
                 }
             }
         }
+        .tint(accent)
         .onAppear {
+            camera.isSilentShutterEnabled = settingsStore.isSilentShutterEnabled
+            if lastPhotoImage == nil {
+                lastPhotoImage = AppPhotoStore.latestImage()
+            }
             camera.start()
             level.start()
+        }
+        .sheet(isPresented: $showsSettings) {
+            SettingsView(store: settingsStore, camera: camera)
+        }
+        .sheet(isPresented: $showsGallery) {
+            GalleryView(accent: accent)
+        }
+        .onChange(of: camera.capturedPhoto?.id) { _ in
+            handleCapturedPhoto()
         }
         .onDisappear {
             level.stop()
         }
-        .fullScreenCover(item: $camera.capturedPhoto) { photo in
+        .fullScreenCover(item: previewBinding) { photo in
             PreviewExportView(photo: photo)
         }
         .alert("エラー", isPresented: errorBinding) {
             Button("OK", role: .cancel) { camera.errorMessage = nil }
         } message: {
             Text(camera.errorMessage ?? "")
+        }
+    }
+
+    /// プレビュー設定がONのときだけプレビュー画面を出す。
+    private var previewBinding: Binding<CapturedPhotoData?> {
+        Binding(
+            get: { settingsStore.previewAfterCapture ? camera.capturedPhoto : nil },
+            set: { camera.capturedPhoto = $0 }
+        )
+    }
+
+    private func handleCapturedPhoto() {
+        guard let photo = camera.capturedPhoto else { return }
+        lastPhotoImage = photo.rawImage
+        guard !settingsStore.previewAfterCapture else { return }
+        // プレビューなし: そのまま保存先へ書き出す。
+        camera.capturedPhoto = nil
+        var settings = StampSettings()
+        settings.formatPattern = settingsStore.stampFormatPattern
+        settings.timestampColor = settingsStore.timestampColor
+        settings.font = settingsStore.timestampFont
+        let destination = settingsStore.saveDestination
+        Task {
+            do {
+                try await PhotoSaveService.save(photo: photo, settings: settings,
+                                                destination: destination)
+                showToast("\(destination.label)に保存しました")
+            } catch {
+                camera.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func showToast(_ message: String) {
+        withAnimation { toastMessage = message }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+            withAnimation { toastMessage = nil }
         }
     }
 
@@ -66,23 +157,17 @@ struct ContentView: View {
 
     private var topBar: some View {
         HStack(spacing: 12) {
-            // レンズ切り替え
-            HStack(spacing: 4) {
-                ForEach(camera.availableLenses) { lens in
-                    Button(lens.label) {
-                        camera.selectLens(lens)
-                    }
-                    .font(.caption.bold())
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(
-                        camera.selectedLensID == lens.id
-                            ? Color.orange : Color.white.opacity(0.18),
-                        in: Capsule()
-                    )
-                    .foregroundStyle(camera.selectedLensID == lens.id ? .black : .white)
-                }
+            // フラッシュ ON/OFF（左上）
+            Button {
+                camera.isFlashEnabled.toggle()
+            } label: {
+                Image(systemName: camera.isFlashEnabled ? "bolt.fill" : "bolt.slash.fill")
+                    .font(.title3)
+                    .foregroundStyle(camera.isFlashEnabled ? accent : .white)
+                    .padding(8)
+                    .background(Color.black.opacity(0.35), in: Circle())
             }
+            .accessibilityLabel(camera.isFlashEnabled ? "フラッシュON" : "フラッシュOFF")
 
             Spacer()
 
@@ -90,9 +175,17 @@ struct ContentView: View {
                 .font(.caption.bold())
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
-                .background(camera.isManualExposure ? Color.orange : Color.green,
+                .background(camera.isManualExposure ? accent : Color.green,
                             in: Capsule())
                 .foregroundStyle(.black)
+            Text("\(camera.currentShutterSpeedText)  \(camera.currentISOText)")
+                .font(.system(.caption, design: .monospaced).bold())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.35), in: Capsule())
+
+            Spacer()
 
             Menu {
                 ForEach(GridMode.allCases) { mode in
@@ -113,11 +206,108 @@ struct ContentView: View {
                     .font(.title3)
                     .foregroundStyle(.white)
                     .padding(8)
-                    .background(Color.white.opacity(0.18), in: Circle())
+                    .background(Color.black.opacity(0.35), in: Circle())
             }
+
+            // 設定（右上）
+            Button {
+                showsSettings = true
+            } label: {
+                Image(systemName: "gearshape.fill")
+                    .font(.title3)
+                    .foregroundStyle(.white)
+                    .padding(8)
+                    .background(Color.black.opacity(0.35), in: Circle())
+            }
+            .accessibilityLabel("設定")
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
+        .padding(.bottom, 8)
+        .background(Color.black.opacity(0.25))
+    }
+
+    /// レンズ切り替え（純正カメラのズームボタン風）。
+    private var lensRow: some View {
+        HStack(spacing: 6) {
+            ForEach(camera.availableLenses) { lens in
+                Button(lens.label) {
+                    camera.selectLens(lens)
+                }
+                .font(.caption.bold())
+                .frame(width: 40, height: 40)
+                .background(
+                    camera.selectedLensID == lens.id
+                        ? accent : Color.black.opacity(0.45),
+                    in: Circle()
+                )
+                .foregroundStyle(camera.selectedLensID == lens.id ? .black : .white)
+            }
+        }
+        .padding(.bottom, 10)
+    }
+
+    /// 下部バー: 左下サムネイル、中央シャッター、右下インカメ切り替え。
+    private var bottomBar: some View {
+        HStack {
+            Button {
+                showsGallery = true
+            } label: {
+                Group {
+                    if let lastPhotoImage {
+                        Image(uiImage: lastPhotoImage)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Color.white.opacity(0.15)
+                            .overlay {
+                                Image(systemName: "photo")
+                                    .foregroundStyle(.white.opacity(0.7))
+                            }
+                    }
+                }
+                .frame(width: 48, height: 48)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(Color.white.opacity(0.6), lineWidth: 1)
+                }
+            }
+            .accessibilityLabel("撮った写真")
+
+            Spacer()
+
+            Button {
+                camera.capturePhoto()
+            } label: {
+                ZStack {
+                    Circle()
+                        .stroke(Color.white, lineWidth: 4)
+                        .frame(width: 72, height: 72)
+                    Circle()
+                        .fill(camera.isSilentShutterEnabled ? accent : Color.white)
+                        .frame(width: 58, height: 58)
+                }
+            }
+            .accessibilityLabel(camera.isSilentShutterEnabled ? "無音シャッター" : "シャッター")
+
+            Spacer()
+
+            Button {
+                camera.toggleCamera()
+            } label: {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.title2)
+                    .foregroundStyle(.white)
+                    .frame(width: 48, height: 48)
+                    .background(Color.black.opacity(0.45), in: Circle())
+            }
+            .accessibilityLabel("インカメ切り替え")
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 12)
+        .padding(.bottom, 20)
+        .background(Color.black.opacity(0.55))
     }
 
     // MARK: - オーバーレイ
@@ -152,7 +342,7 @@ struct ContentView: View {
             // 傾きに連動する線。水平になると緑になる。
             Rectangle()
                 .frame(width: 64, height: 2)
-                .foregroundStyle(level.isLevel ? Color.green : Color.orange)
+                .foregroundStyle(level.isLevel ? Color.green : accent)
                 .rotationEffect(.degrees(-level.rollDegrees))
         }
         .allowsHitTesting(false)
@@ -193,13 +383,13 @@ struct ContentView: View {
     private var stampPreviewOverlay: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             VStack(alignment: .trailing, spacing: 2) {
-                Text(context.date, format: .dateTime
-                    .year().month().day().hour().minute().second())
+                Text(StampFormatFormatter.string(from: context.date,
+                                         pattern: settingsStore.stampFormatPattern))
                 Text("\(camera.currentShutterSpeedText)   \(camera.currentISOText)")
             }
-            .font(.system(.footnote, design: .monospaced).bold())
-            .foregroundStyle(Color.orange)
-            .shadow(color: .orange.opacity(0.8), radius: 4)
+            .font(.system(.footnote, design: settingsStore.timestampFont.swiftUIDesign).bold())
+            .foregroundStyle(settingsStore.timestampColor)
+            .shadow(color: settingsStore.timestampColor.opacity(0.8), radius: 4)
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.horizontal, 20)
             .padding(.bottom, 8)
@@ -209,11 +399,15 @@ struct ContentView: View {
 
     // MARK: - 操作パネル
 
-    private var controlPanel: some View {
+    /// 調整パネル。上から下スワイプで表示、下から上スワイプで消える。
+    private var adjustmentPanel: some View {
         VStack(spacing: 12) {
             // フェーズ3機能のトグル列
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
+                    toggleChip("AE", isOn: !camera.isManualExposure) {
+                        camera.applyAutoExposure()
+                    }
                     toggleChip("MF", isOn: camera.isManualFocus) {
                         if camera.isManualFocus {
                             camera.applyAutoFocus()
@@ -234,9 +428,6 @@ struct ContentView: View {
                     }
                     toggleChip("ヒストグラム", isOn: camera.isHistogramEnabled) {
                         camera.isHistogramEnabled.toggle()
-                    }
-                    toggleChip("無音", isOn: camera.isSilentShutterEnabled) {
-                        camera.isSilentShutterEnabled.toggle()
                     }
                     formatMenu
                 }
@@ -277,37 +468,30 @@ struct ContentView: View {
                 }
             }
 
-            HStack {
-                Button("AE") {
-                    camera.applyAutoExposure()
-                }
-                .font(.headline)
-                .frame(width: 56, height: 44)
-                .background(Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
-                .foregroundStyle(.white)
-
-                Spacer()
-
-                Button {
-                    camera.capturePhoto()
-                } label: {
-                    ZStack {
-                        Circle()
-                            .stroke(Color.white, lineWidth: 4)
-                            .frame(width: 72, height: 72)
-                        Circle()
-                            .fill(camera.isSilentShutterEnabled ? Color.orange : Color.white)
-                            .frame(width: 58, height: 58)
+            // 下から上スワイプ／タップで閉じるハンドル
+            Capsule()
+                .fill(Color.white.opacity(0.5))
+                .frame(width: 44, height: 5)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 2)
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        showsAdjustmentPanel = false
                     }
                 }
-                .accessibilityLabel(camera.isSilentShutterEnabled ? "無音シャッター" : "シャッター")
-
-                Spacer()
-                Color.clear.frame(width: 56, height: 44)
-            }
         }
         .padding(16)
-        .background(Color.black.opacity(0.55))
+        .background(Color.black.opacity(0.65))
+        .gesture(
+            DragGesture(minimumDistance: 40)
+                .onEnded { value in
+                    if value.translation.height < -60 {
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            showsAdjustmentPanel = false
+                        }
+                    }
+                }
+        )
     }
 
     private func toggleChip(_ title: String, isOn: Bool,
@@ -316,7 +500,7 @@ struct ContentView: View {
             .font(.caption.bold())
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(isOn ? Color.orange : Color.white.opacity(0.18), in: Capsule())
+            .background(isOn ? accent : Color.white.opacity(0.18), in: Capsule())
             .foregroundStyle(isOn ? .black : .white)
     }
 
@@ -364,10 +548,10 @@ struct ContentView: View {
                 ),
                 in: range
             )
-            .tint(.orange)
+            .tint(accent)
             Text(valueText)
                 .font(.system(.subheadline, design: .monospaced).bold())
-                .foregroundStyle(.orange)
+                .foregroundStyle(accent)
                 .frame(width: 76, alignment: .trailing)
         }
     }
@@ -393,12 +577,12 @@ struct ContentView: View {
                 in: 0...Double(max(count - 1, 1)),
                 step: 1
             )
-            .tint(.orange)
+            .tint(accent)
             .disabled(count <= 1)
 
             Text(valueText)
                 .font(.system(.subheadline, design: .monospaced).bold())
-                .foregroundStyle(.orange)
+                .foregroundStyle(accent)
                 .frame(width: 76, alignment: .trailing)
         }
     }
@@ -407,7 +591,7 @@ struct ContentView: View {
         VStack(spacing: 16) {
             Image(systemName: "camera.fill")
                 .font(.largeTitle)
-                .foregroundStyle(.orange)
+                .foregroundStyle(accent)
             Text("カメラへのアクセスが許可されていません")
                 .font(.headline)
                 .foregroundStyle(.white)
@@ -421,8 +605,281 @@ struct ContentView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .tint(.orange)
+            .tint(accent)
         }
         .padding(32)
+    }
+}
+
+/// 設定画面（右上の歯車ボタンから開く）。
+struct SettingsView: View {
+    @ObservedObject var store: SettingsStore
+    @ObservedObject var camera: CameraManager
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    ColorPicker("アクセントカラー", selection: $store.accentColor,
+                                supportsOpacity: false)
+                    accentSwatches
+                } header: {
+                    Text("外観")
+                } footer: {
+                    Text("ボタンやスライダーなど、アプリ全体の色が変わります。")
+                }
+
+                Section {
+                    Toggle("無音シャッター", isOn: silentBinding)
+                        .tint(store.accentColor)
+                    Toggle("撮影後にプレビュー", isOn: $store.previewAfterCapture)
+                        .tint(store.accentColor)
+                    Picker("保存先", selection: $store.saveDestination) {
+                        ForEach(SaveDestination.allCases) { destination in
+                            Text(destination.label).tag(destination)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text("撮影")
+                } footer: {
+                    Text("無音はデフォルトONです。無音時はビデオフレームから画像を作るため解像度が下がり、RAW / ProRAW は使えません。プレビューをOFFにすると、撮った写真はそのまま保存先へ書き出されます。アプリ内保存の写真は左下のサムネイルから見られます。")
+                }
+
+                Section {
+                    TextField("YYYY/MM/DD hh:mm:ss", text: $store.stampFormatPattern)
+                        .font(.system(.body, design: .monospaced))
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.asciiCapable)
+                    presetChips
+                    ColorPicker("カラー", selection: $store.timestampColor,
+                                supportsOpacity: false)
+                    Picker("フォント", selection: $store.timestampFont) {
+                        ForEach(StampFont.allCases) { font in
+                            Text(font.label).tag(font)
+                        }
+                    }
+                    LabeledContent("プレビュー") {
+                        Text(StampFormatFormatter.string(
+                            from: Date(), pattern: store.stampFormatPattern))
+                            .font(.system(.body,
+                                          design: store.timestampFont.swiftUIDesign).bold())
+                            .foregroundStyle(store.timestampColor)
+                    }
+                } header: {
+                    Text("タイムスタンプ")
+                } footer: {
+                    Text("形式は自由に入力できます。YYYY=年、MM=月、DD=日、HH=時（24時間）、hh=時（12時間）、mm=分、ss=秒。その他の文字はそのまま表示されます。撮影画面の仮表示と、保存時に焼き込むタイムスタンプの両方に反映されます。")
+                }
+            }
+            .tint(store.accentColor)
+            .navigationTitle("設定")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完了") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private var accentSwatches: some View {
+        HStack(spacing: 12) {
+            ForEach(["FF8C1A", "FF3B30", "FF2D92", "AF52DE",
+                     "0A84FF", "64D2FF", "30D158", "FFD60A"], id: \.self) { hex in
+                Button {
+                    store.accentColor = Color(hex: hex)
+                } label: {
+                    Circle()
+                        .fill(Color(hex: hex))
+                        .frame(width: 30, height: 30)
+                        .overlay {
+                            if store.accentColor.hexString == hex {
+                                Circle().stroke(Color.white, lineWidth: 2)
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var presetChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(StampFormatFormatter.presets, id: \.self) { preset in
+                    Button(preset) {
+                        store.stampFormatPattern = preset
+                    }
+                    .font(.system(.caption, design: .monospaced))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        store.stampFormatPattern == preset
+                            ? store.accentColor : Color.white.opacity(0.15),
+                        in: Capsule()
+                    )
+                    .foregroundStyle(store.stampFormatPattern == preset
+                                     ? .black : .white)
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    private var silentBinding: Binding<Bool> {
+        Binding(
+            get: { store.isSilentShutterEnabled },
+            set: { newValue in
+                store.isSilentShutterEnabled = newValue
+                camera.isSilentShutterEnabled = newValue
+            }
+        )
+    }
+}
+
+/// アプリ内に保存した写真の一覧（左下サムネイルから開く）。
+struct GalleryView: View {
+    let accent: Color
+    @Environment(\.dismiss) private var dismiss
+    @State private var photos: [InAppPhoto] = []
+    @State private var selected: InAppPhoto?
+
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 2),
+                                count: 3)
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if photos.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "photo.on.rectangle")
+                            .font(.largeTitle)
+                            .foregroundStyle(accent)
+                        Text("アプリ内に保存された写真はありません")
+                            .font(.headline)
+                        Text("設定で保存先を「アプリ内」にすると、ここに保存されます。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(32)
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: columns, spacing: 2) {
+                            ForEach(photos) { photo in
+                                Button {
+                                    selected = photo
+                                } label: {
+                                    Group {
+                                        if let image = AppPhotoStore.image(for: photo) {
+                                            Image(uiImage: image)
+                                                .resizable()
+                                                .scaledToFill()
+                                        } else {
+                                            Color.white.opacity(0.1)
+                                        }
+                                    }
+                                    .aspectRatio(1, contentMode: .fill)
+                                    .clipped()
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+            .background(Color.black)
+            .navigationTitle("アプリ内の写真")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完了") { dismiss() }
+                }
+            }
+            .sheet(item: $selected) { photo in
+                InAppPhotoDetailView(photo: photo, accent: accent) {
+                    photos = AppPhotoStore.loadAll()
+                }
+            }
+            .onAppear {
+                photos = AppPhotoStore.loadAll()
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+struct InAppPhotoDetailView: View {
+    let photo: InAppPhoto
+    let accent: Color
+    var onChange: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var message: String?
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                if let image = AppPhotoStore.image(for: photo) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                Text("\(photo.shutterSpeedText)   \(photo.isoText)   \(photo.lensText)")
+                    .font(.system(.subheadline, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                if let message {
+                    Text(message)
+                        .font(.subheadline)
+                        .foregroundStyle(accent)
+                }
+                HStack(spacing: 16) {
+                    Button {
+                        saveToCameraRoll()
+                    } label: {
+                        Label("カメラロールへ保存", systemImage: "square.and.arrow.down")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(accent)
+
+                    Button(role: .destructive) {
+                        AppPhotoStore.delete(photo)
+                        onChange()
+                        dismiss()
+                    } label: {
+                        Label("削除", systemImage: "trash")
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .padding(.bottom, 16)
+            }
+            .background(Color.black)
+            .navigationTitle("写真")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完了") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private func saveToCameraRoll() {
+        guard let image = AppPhotoStore.image(for: photo) else { return }
+        Task {
+            do {
+                try await PhotoLibrarySaver.save(image)
+                message = "カメラロールへ保存しました"
+            } catch {
+                message = error.localizedDescription
+            }
+        }
     }
 }

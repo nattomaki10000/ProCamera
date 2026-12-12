@@ -6,7 +6,19 @@ struct PreviewExportView: View {
     let photo: CapturedPhotoData
 
     @Environment(\.dismiss) private var dismiss
-    @State private var settings = StampSettings()
+    @StateObject private var settingsStore = SettingsStore()
+    @State private var settings: StampSettings
+
+    init(photo: CapturedPhotoData) {
+        self.photo = photo
+        var initial = StampSettings()
+        // 設定画面で選んだ形式・カラー・フォントを初期値にする。
+        let store = SettingsStore()
+        initial.formatPattern = store.stampFormatPattern
+        initial.timestampColor = store.timestampColor
+        initial.font = store.timestampFont
+        _settings = State(initialValue: initial)
+    }
     @State private var isSaving = false
     @State private var didSave = false
     @State private var errorMessage: String?
@@ -41,9 +53,10 @@ struct PreviewExportView: View {
     }
 
     private var saveMessage: String {
+        let destination = settingsStore.saveDestination.label
         var message = settings.isEnabled
-            ? "タイムスタンプありで写真アプリへ保存しました。"
-            : "タイムスタンプなしで写真アプリへ保存しました。"
+            ? "タイムスタンプありで\(destination)へ保存しました。"
+            : "タイムスタンプなしで\(destination)へ保存しました。"
         if photo.dngData != nil {
             message += "\n\(photo.format.label)（DNG）は無加工で一緒に保存されています。"
         }
@@ -76,10 +89,10 @@ struct PreviewExportView: View {
                         Text(line)
                     }
                 }
-                .font(.system(.subheadline, design: .monospaced).bold())
-                .foregroundStyle(settings.style == .classic ? Color.orange : Color.white)
+                .font(.system(.subheadline, design: settings.font.swiftUIDesign).bold())
+                .foregroundStyle(settings.style == .classic ? settings.timestampColor : Color.white)
                 .shadow(color: settings.style == .classic
-                        ? .orange.opacity(0.9) : .black.opacity(0.9),
+                        ? settings.timestampColor.opacity(0.9) : .black.opacity(0.9),
                         radius: 4)
                 .padding(16)
             }
@@ -93,7 +106,7 @@ struct PreviewExportView: View {
         Form {
             Section {
                 Toggle("タイムスタンプ", isOn: $settings.isEnabled)
-                    .tint(.orange)
+                    .tint(settingsStore.accentColor)
                 if photo.dngData != nil {
                     Label("\(photo.format.label)（DNG）も無加工で保存されます",
                           systemImage: "doc.fill")
@@ -137,7 +150,8 @@ struct PreviewExportView: View {
                         if isSaving {
                             ProgressView()
                         } else {
-                            Label("写真アプリへ保存", systemImage: "square.and.arrow.down")
+                            Label("\(settingsStore.saveDestination.label)へ保存",
+                                  systemImage: "square.and.arrow.down")
                                 .font(.headline)
                         }
                         Spacer()
@@ -151,12 +165,11 @@ struct PreviewExportView: View {
 
     private func save() {
         isSaving = true
-        let image = settings.isEnabled
-            ? StampRenderer.render(photo: photo, settings: settings)
-            : photo.rawImage
         Task {
             do {
-                try await PhotoLibrarySaver.save(image, dngData: photo.dngData)
+                try await PhotoSaveService.save(
+                    photo: photo, settings: settings,
+                    destination: settingsStore.saveDestination)
                 didSave = true
             } catch {
                 errorMessage = error.localizedDescription
