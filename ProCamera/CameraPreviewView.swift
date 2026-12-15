@@ -8,11 +8,14 @@ import UIKit
 /// タップ位置はキャプチャデバイス座標（0.0〜1.0）に変換して返す。
 struct CameraPreviewView: UIViewRepresentable {
     let frameStore: FrameStore
+    /// インカメのプレビューは鏡像表示のため、タップ座標の変換が変わる。
+    var isFrontCamera: Bool = false
     var onTap: (CGPoint) -> Void
 
     func makeUIView(context: Context) -> PreviewMTKView {
         let view = PreviewMTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
         view.onTap = onTap
+        view.isFrontCamera = isFrontCamera
         frameStore.onFrame = { [weak view] image in
             DispatchQueue.main.async {
                 view?.display(image)
@@ -23,10 +26,12 @@ struct CameraPreviewView: UIViewRepresentable {
 
     func updateUIView(_ uiView: PreviewMTKView, context: Context) {
         uiView.onTap = onTap
+        uiView.isFrontCamera = isFrontCamera
     }
 
     final class PreviewMTKView: MTKView {
         var onTap: ((CGPoint) -> Void)?
+        var isFrontCamera = false
 
         private var currentImage: CIImage?
         private lazy var ciContext: CIContext? = {
@@ -91,10 +96,13 @@ struct CameraPreviewView: UIViewRepresentable {
         @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
             let location = gesture.location(in: self)
             guard bounds.width > 0, bounds.height > 0 else { return }
-            // 縦持ち背面カメラ: デバイス座標は横向きセンサー基準のため軸を入れ替える。
+            // 縦持ち: デバイス座標は横向きセンサー基準のため軸を入れ替える。
+            // インカメは鏡像表示なので、横方向の反転が逆になる。
             let devicePoint = CGPoint(
                 x: location.y / bounds.height,
-                y: 1.0 - location.x / bounds.width
+                y: isFrontCamera
+                    ? location.x / bounds.width
+                    : 1.0 - location.x / bounds.width
             )
             onTap?(devicePoint)
         }

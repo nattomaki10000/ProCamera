@@ -25,7 +25,8 @@ struct ContentView: View {
                 || camera.authorizationStatus == .restricted {
                 permissionDeniedView
             } else {
-                CameraPreviewView(frameStore: camera.frameStore) { point in
+                CameraPreviewView(frameStore: camera.frameStore,
+                                  isFrontCamera: camera.cameraPosition == .front) { point in
                     camera.focus(at: point)
                 }
                 .ignoresSafeArea()
@@ -875,7 +876,9 @@ struct InAppPhotoDetailView: View {
         guard let image = AppPhotoStore.image(for: photo) else { return }
         Task {
             do {
-                try await PhotoLibrarySaver.save(image)
+                // RAW / ProRAW の DNG がある場合は一緒に保存する。
+                try await PhotoLibrarySaver.save(image,
+                                                 dngData: AppPhotoStore.dngData(for: photo))
                 message = "カメラロールへ保存しました"
             } catch {
                 message = error.localizedDescription

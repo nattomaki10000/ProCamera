@@ -402,11 +402,18 @@ final class CameraManager: NSObject, ObservableObject {
     func applyManualExposure() {
         guard let device = currentDevice,
               let seconds = selectedShutterSpeed,
-              let iso = selectedISO else { return }
+              let iso = selectedISO,
+              device.isExposureModeSupported(.custom) else { return }
+        // 標準値リストは機種範囲で絞っているが、境界の丸めで
+        // わずかに範囲外になる場合に備えてクランプする。
+        let format = device.activeFormat
+        let clampedSeconds = min(max(seconds, CMTimeGetSeconds(format.minExposureDuration)),
+                                 CMTimeGetSeconds(format.maxExposureDuration))
+        let clampedISO = min(max(iso, format.minISO), format.maxISO)
         do {
             try device.lockForConfiguration()
-            let duration = CMTimeMakeWithSeconds(seconds, preferredTimescale: 1_000_000)
-            device.setExposureModeCustom(duration: duration, iso: iso, completionHandler: nil)
+            let duration = CMTimeMakeWithSeconds(clampedSeconds, preferredTimescale: 1_000_000)
+            device.setExposureModeCustom(duration: duration, iso: clampedISO, completionHandler: nil)
             device.unlockForConfiguration()
             isManualExposure = true
         } catch {
@@ -436,6 +443,12 @@ final class CameraManager: NSObject, ObservableObject {
 
     func applyManualFocus() {
         guard let device = currentDevice else { return }
+        // 超広角やインカメなど固定焦点のレンズでは MF が使えない。
+        guard device.isFocusModeSupported(.locked) else {
+            isManualFocus = false
+            publishError("このレンズはマニュアルフォーカスに対応していません。")
+            return
+        }
         do {
             try device.lockForConfiguration()
             device.setFocusModeLocked(lensPosition: Float(lensPosition),
@@ -484,7 +497,8 @@ final class CameraManager: NSObject, ObservableObject {
     // MARK: - ホワイトバランス（ケルビン）
 
     func applyManualWhiteBalance() {
-        guard let device = currentDevice else { return }
+        guard let device = currentDevice,
+              device.isWhiteBalanceModeSupported(.locked) else { return }
         let temperatureAndTint = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(
             temperature: Float(kelvin), tint: 0)
         var gains = device.deviceWhiteBalanceGains(for: temperatureAndTint)
@@ -504,6 +518,10 @@ final class CameraManager: NSObject, ObservableObject {
             gains.greenGain *= scale
             gains.blueGain *= scale
         }
+        // 縮小で最小ゲインが 1.0 未満になることがあるため、許容範囲に収める。
+        gains.redGain = min(max(gains.redGain, 1.0), maxGain)
+        gains.greenGain = min(max(gains.greenGain, 1.0), maxGain)
+        gains.blueGain = min(max(gains.blueGain, 1.0), maxGain)
 
         do {
             try device.lockForConfiguration()
@@ -575,6 +593,8 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     private func captureStillPhoto() {
+        // 前の撮影が完了する前の連打で pendingCapture を上書きしない。
+        guard pendingCapture == nil else { return }
         photoOutput.connection(with: .video)?.applyPortraitRotation()
 
         let format = isFormatAvailable(captureFormat) ? captureFormat : .jpeg

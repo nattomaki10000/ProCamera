@@ -138,7 +138,7 @@ ProCamera/
 ├── LevelManager.swift        水準器（CoreMotion）
 ├── Models.swift              CapturedPhotoData / StampSettings など
 ├── StampRenderer.swift       スタンプ焼き込み・写真ライブラリ保存
-└── Assets.xcassets           アイコン（未設定）・アクセントカラー
+└── Assets.xcassets           アプリアイコン（絞り羽根＋日付スタンプ）・アクセントカラー
 ```
 
 ## 権限について

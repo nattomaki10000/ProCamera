@@ -161,6 +161,11 @@ enum AppPhotoStore {
         loadAll().first.flatMap(image(for:))
     }
 
+    static func dngData(for photo: InAppPhoto) -> Data? {
+        guard let dngFileName = photo.dngFileName else { return nil }
+        return try? Data(contentsOf: directory.appendingPathComponent(dngFileName))
+    }
+
     @discardableResult
     static func save(image: UIImage, dngData: Data?,
                      metadata: CapturedPhotoData) throws -> InAppPhoto {
@@ -214,9 +219,9 @@ enum PhotoSaveService {
     static func save(photo: CapturedPhotoData,
                      settings: StampSettings,
                      destination: SaveDestination) async throws {
-        let image = settings.isEnabled
-            ? StampRenderer.render(photo: photo, settings: settings)
-            : photo.rawImage
+        // スタンプOFFでも render を通す。render は向き（EXIF orientation）を
+        // ピクセルに反映した画像を返すため、OFF保存で横倒しにならない。
+        let image = StampRenderer.render(photo: photo, settings: settings)
         switch destination {
         case .cameraRoll:
             try await PhotoLibrarySaver.save(image, dngData: photo.dngData)
