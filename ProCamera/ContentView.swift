@@ -333,33 +333,40 @@ struct ContentView: View {
     /// 選択中の比率で切り取られる範囲を示すガイド（範囲外を暗くする）。
     private var aspectRatioGuide: some View {
         GeometryReader { geometry in
-            if let target = settingsStore.aspectRatio.widthOverHeight {
-                let size = geometry.size
-                let rect: CGRect
-                if size.width / size.height > target {
-                    let width = size.height * target
-                    rect = CGRect(x: (size.width - width) / 2, y: 0,
-                                  width: width, height: size.height)
-                } else {
-                    let height = size.width / target
-                    rect = CGRect(x: 0, y: (size.height - height) / 2,
-                                  width: size.width, height: height)
-                }
-                ZStack {
-                    Path { path in
-                        path.addRect(CGRect(origin: .zero, size: size))
-                        path.addRect(rect)
-                    }
-                    .fill(Color.black.opacity(0.45), style: FillStyle(eoFill: true))
-                    Rectangle()
-                        .stroke(Color.white.opacity(0.8), lineWidth: 1)
-                        .frame(width: rect.width, height: rect.height)
-                        .position(x: rect.midX, y: rect.midY)
-                }
-            }
+            guideContent(size: geometry.size)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private func guideContent(size: CGSize) -> some View {
+        if let rect = guideRect(in: size) {
+            ZStack {
+                Path { path in
+                    path.addRect(CGRect(origin: .zero, size: size))
+                    path.addRect(rect)
+                }
+                .fill(Color.black.opacity(0.45), style: FillStyle(eoFill: true))
+                Rectangle()
+                    .stroke(Color.white.opacity(0.8), lineWidth: 1)
+                    .frame(width: rect.width, height: rect.height)
+                    .position(x: rect.midX, y: rect.midY)
+            }
+        }
+    }
+
+    private func guideRect(in size: CGSize) -> CGRect? {
+        guard let target = settingsStore.aspectRatio.widthOverHeight,
+              size.width > 0, size.height > 0 else { return nil }
+        if size.width / size.height > target {
+            let width = size.height * target
+            return CGRect(x: (size.width - width) / 2, y: 0,
+                          width: width, height: size.height)
+        }
+        let height = size.width / target
+        return CGRect(x: 0, y: (size.height - height) / 2,
+                      width: size.width, height: height)
     }
 
     private func longExposureOverlay(progress: Double) -> some View {
