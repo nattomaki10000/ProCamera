@@ -73,6 +73,8 @@ final class CameraManager: NSObject, ObservableObject {
     @Published var aspectRatio: PhotoAspectRatio = .full
     /// 長時間露光（スタッキング）の進捗 0.0〜1.0。撮影中でなければ nil。
     @Published private(set) var longExposureProgress: Double?
+    /// ビデオフレームの縦横比（幅/高さ）。比率ガイドの位置計算に使う。
+    @Published private(set) var frameAspectRatio: Double?
     @Published private(set) var supportsRAW = false
     @Published private(set) var supportsProRAW = false
 
@@ -88,6 +90,7 @@ final class CameraManager: NSObject, ObservableObject {
     /// 無音シャッター用に保持する最新フレーム（ピーキング加工前）。
     private var latestFrame: CIImage?
     private let latestFrameLock = NSLock()
+    private var lastFrameAspectRatio: Double = 0
     private var lastHistogramDate = Date.distantPast
 
     private struct PendingCapture {
@@ -900,6 +903,16 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         latestFrameLock.lock()
         latestFrame = rawImage
         latestFrameLock.unlock()
+
+        if rawImage.extent.height > 0 {
+            let aspect = Double(rawImage.extent.width / rawImage.extent.height)
+            if abs(aspect - lastFrameAspectRatio) > 0.001 {
+                lastFrameAspectRatio = aspect
+                DispatchQueue.main.async { [weak self] in
+                    self?.frameAspectRatio = aspect
+                }
+            }
+        }
 
         if longExposureStart != nil {
             accumulateLongExposureFrame(rawImage)

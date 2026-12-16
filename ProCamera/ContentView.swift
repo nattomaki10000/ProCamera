@@ -185,20 +185,18 @@ struct ContentView: View {
             Text(camera.isManualExposure ? "M" : "AE")
                 .font(.caption.bold())
                 .lineLimit(1)
-                .fixedSize()
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+                .minimumScaleFactor(0.7)
+                .frame(width: 34, height: 22)
                 .background(camera.isManualExposure ? accent : Color.green,
                             in: Capsule())
                 .foregroundStyle(.black)
             Text("\(camera.currentShutterSpeedText)  \(camera.currentISOText)")
                 .font(.system(.caption, design: .monospaced).bold())
+                .monospacedDigit()
                 .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .fixedSize()
+                .minimumScaleFactor(0.6)
                 .foregroundStyle(.white)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+                .frame(width: 148, height: 22)
                 .background(Color.black.opacity(0.35), in: Capsule())
 
             Spacer()
@@ -237,10 +235,12 @@ struct ContentView: View {
             }
             .accessibilityLabel("設定")
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 12)
         .padding(.top, 8)
         .padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
         .background(Color.black.opacity(0.25))
+        .clipped()
     }
 
     /// レンズ切り替え（純正カメラのズームボタン風）。
@@ -359,14 +359,38 @@ struct ContentView: View {
     private func guideRect(in size: CGSize) -> CGRect? {
         guard let target = settingsStore.aspectRatio.widthOverHeight,
               size.width > 0, size.height > 0 else { return nil }
-        if size.width / size.height > target {
-            let width = size.height * target
-            return CGRect(x: (size.width - width) / 2, y: 0,
-                          width: width, height: size.height)
+        // プレビューはフレーム（多くは3:4）を画面いっぱいに aspect-fill
+        // 表示しているため、画面の縦横比だけでガイドを描くと、実際に
+        // クロップされる範囲とずれる。フレーム内のクロップ範囲を
+        // aspect-fill の変換で画面座標へ写してガイドにする。
+        let sourceAspect = camera.frameAspectRatio ?? Double(size.width / size.height)
+        guard sourceAspect > 0 else { return nil }
+        // フレームを高さ1に正規化した座標系での中央クロップ範囲。
+        let cropWidth: Double
+        let cropHeight: Double
+        if sourceAspect > target {
+            cropWidth = target
+            cropHeight = 1
+        } else {
+            cropWidth = sourceAspect
+            cropHeight = sourceAspect / target
         }
-        let height = size.width / target
-        return CGRect(x: 0, y: (size.height - height) / 2,
-                      width: size.width, height: height)
+        let cropX = (sourceAspect - cropWidth) / 2
+        let cropY = (1 - cropHeight) / 2
+        // aspect-fill: フレーム全体が画面を覆う倍率で中央配置される。
+        let scale = max(Double(size.width) / sourceAspect, Double(size.height))
+        let originX = (Double(size.width) - sourceAspect * scale) / 2
+        let originY = (Double(size.height) - scale) / 2
+        let rect = CGRect(x: originX + cropX * scale,
+                          y: originY + cropY * scale,
+                          width: cropWidth * scale,
+                          height: cropHeight * scale)
+        let visible = rect.intersection(CGRect(origin: .zero, size: size))
+        // クロップ範囲が画面全体を覆うなら暗くする部分はない。
+        guard !visible.isEmpty,
+              visible.width < size.width - 0.5 || visible.height < size.height - 0.5
+        else { return nil }
+        return visible
     }
 
     private func longExposureOverlay(progress: Double) -> some View {
@@ -557,7 +581,9 @@ struct ContentView: View {
                 }
         }
         .padding(16)
+        .frame(maxWidth: .infinity)
         .background(Color.black.opacity(0.65))
+        .clipped()
         .gesture(
             DragGesture(minimumDistance: 40)
                 .onEnded { value in
@@ -575,7 +601,7 @@ struct ContentView: View {
         Button(title, action: action)
             .font(.caption.bold())
             .lineLimit(1)
-            .fixedSize()
+            .minimumScaleFactor(0.7)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .background(isOn ? accent : Color.white.opacity(0.18), in: Capsule())
@@ -599,7 +625,7 @@ struct ContentView: View {
             Text("比率 \(settingsStore.aspectRatio.label)")
                 .font(.caption.bold())
                 .lineLimit(1)
-                .fixedSize()
+                .minimumScaleFactor(0.7)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
                 .background(Color.white.opacity(0.18), in: Capsule())
@@ -625,7 +651,7 @@ struct ContentView: View {
             Text(camera.isSilentShutterEnabled ? "JPEG（無音）" : camera.captureFormat.label)
                 .font(.caption.bold())
                 .lineLimit(1)
-                .fixedSize()
+                .minimumScaleFactor(0.7)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
                 .background(Color.white.opacity(0.18), in: Capsule())
@@ -657,9 +683,10 @@ struct ContentView: View {
             Text(valueText)
                 .font(.system(.subheadline, design: .monospaced).bold())
                 .foregroundStyle(accent)
+                .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
-                .frame(width: 88, alignment: .trailing)
+                .frame(width: 88, height: 24, alignment: .trailing)
         }
     }
 
@@ -690,9 +717,10 @@ struct ContentView: View {
             Text(valueText)
                 .font(.system(.subheadline, design: .monospaced).bold())
                 .foregroundStyle(accent)
+                .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
-                .frame(width: 88, alignment: .trailing)
+                .frame(width: 88, height: 24, alignment: .trailing)
         }
     }
 
@@ -922,7 +950,8 @@ struct GalleryView: View {
                 }
             }
             .fullScreenCover(item: $selected) { photo in
-                InAppPhotoDetailView(photo: photo, accent: accent) {
+                InAppPhotoDetailView(photos: photos, initialPhoto: photo,
+                                     accent: accent) {
                     photos = AppPhotoStore.loadAll()
                 }
             }
@@ -935,25 +964,55 @@ struct GalleryView: View {
 }
 
 struct InAppPhotoDetailView: View {
-    let photo: InAppPhoto
     let accent: Color
     var onChange: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var photos: [InAppPhoto]
+    @State private var index: Int
     @State private var message: String?
+
+    init(photos: [InAppPhoto], initialPhoto: InAppPhoto,
+         accent: Color, onChange: @escaping () -> Void) {
+        self.accent = accent
+        self.onChange = onChange
+        _photos = State(initialValue: photos)
+        _index = State(initialValue: photos.firstIndex(where: { $0.id == initialPhoto.id }) ?? 0)
+    }
+
+    private var currentPhoto: InAppPhoto? {
+        photos.indices.contains(index) ? photos[index] : nil
+    }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 16) {
-                if let image = AppPhotoStore.image(for: photo) {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 12) {
+                // 左右スワイプで前後の写真へ
+                TabView(selection: $index) {
+                    ForEach(Array(photos.enumerated()), id: \.element.id) { offset, photo in
+                        VStack(spacing: 12) {
+                            if let image = AppPhotoStore.image(for: photo) {
+                                Image(uiImage: image)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            } else {
+                                Color.white.opacity(0.1)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            }
+                            Text("\(photo.shutterSpeedText)   \(photo.isoText)   \(photo.lensText)")
+                                .font(.system(.subheadline, design: .monospaced))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                                .foregroundStyle(.secondary)
+                        }
+                        .tag(offset)
+                    }
                 }
-                Text("\(photo.shutterSpeedText)   \(photo.isoText)   \(photo.lensText)")
-                    .font(.system(.subheadline, design: .monospaced))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
+                .tabViewStyle(.page(indexDisplayMode: .never))
+
+                Text("\(min(index + 1, photos.count)) / \(photos.count)")
+                    .font(.system(.caption, design: .monospaced))
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
                 if let message {
                     Text(message)
@@ -970,9 +1029,7 @@ struct InAppPhotoDetailView: View {
                     .tint(accent)
 
                     Button(role: .destructive) {
-                        AppPhotoStore.delete(photo)
-                        onChange()
-                        dismiss()
+                        deleteCurrent()
                     } label: {
                         Label("削除", systemImage: "trash")
                     }
@@ -992,8 +1049,22 @@ struct InAppPhotoDetailView: View {
         .preferredColorScheme(.dark)
     }
 
+    private func deleteCurrent() {
+        guard let photo = currentPhoto else { return }
+        AppPhotoStore.delete(photo)
+        photos.removeAll { $0.id == photo.id }
+        onChange()
+        message = nil
+        if photos.isEmpty {
+            dismiss()
+        } else if index >= photos.count {
+            index = photos.count - 1
+        }
+    }
+
     private func saveToCameraRoll() {
-        guard let image = AppPhotoStore.image(for: photo) else { return }
+        guard let photo = currentPhoto,
+              let image = AppPhotoStore.image(for: photo) else { return }
         Task {
             do {
                 // RAW / ProRAW の DNG がある場合は一緒に保存する。
