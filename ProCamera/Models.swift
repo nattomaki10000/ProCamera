@@ -203,6 +203,35 @@ enum SaveDestination: String, CaseIterable, Identifiable {
     }
 }
 
+/// 撮影比率（縦持ち基準の幅:高さ）。フルはセンサーそのまま。
+enum PhotoAspectRatio: String, CaseIterable, Identifiable {
+    case full
+    case ratio3x4
+    case square
+    case ratio9x16
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .full: return "フル"
+        case .ratio3x4: return "3:4"
+        case .square: return "1:1"
+        case .ratio9x16: return "9:16"
+        }
+    }
+
+    /// 幅/高さ。フルは nil（クロップしない）。
+    var widthOverHeight: CGFloat? {
+        switch self {
+        case .full: return nil
+        case .ratio3x4: return 3.0 / 4.0
+        case .square: return 1.0
+        case .ratio9x16: return 9.0 / 16.0
+        }
+    }
+}
+
 /// アプリ設定。UserDefaults に保存され、次回起動時も保持される。
 final class SettingsStore: ObservableObject {
     private enum Key {
@@ -214,6 +243,7 @@ final class SettingsStore: ObservableObject {
         static let accentColor = "procamera.accentColor"
         static let timestampColor = "procamera.timestampColor"
         static let timestampFont = "procamera.timestampFont"
+        static let aspectRatio = "procamera.aspectRatio"
     }
 
     static let defaultColorHex = "FF8C1A"  // クラシックなオレンジ
@@ -231,6 +261,11 @@ final class SettingsStore: ObservableObject {
     /// 写真の保存先（カメラロール / アプリ内）。
     @Published var saveDestination: SaveDestination {
         didSet { UserDefaults.standard.set(saveDestination.rawValue, forKey: Key.saveDestination) }
+    }
+
+    /// 撮影比率。デフォルトはフル。
+    @Published var aspectRatio: PhotoAspectRatio {
+        didSet { UserDefaults.standard.set(aspectRatio.rawValue, forKey: Key.aspectRatio) }
     }
 
     /// アプリ全体のアクセントカラー。
@@ -264,6 +299,8 @@ final class SettingsStore: ObservableObject {
             : defaults.bool(forKey: Key.previewAfterCapture)
         saveDestination = defaults.string(forKey: Key.saveDestination)
             .flatMap(SaveDestination.init(rawValue:)) ?? .cameraRoll
+        aspectRatio = defaults.string(forKey: Key.aspectRatio)
+            .flatMap(PhotoAspectRatio.init(rawValue:)) ?? .full
         accentColor = Color(hex: defaults.string(forKey: Key.accentColor)
                             ?? Self.defaultColorHex)
         timestampColor = Color(hex: defaults.string(forKey: Key.timestampColor)

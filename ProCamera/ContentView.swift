@@ -44,8 +44,12 @@ struct ContentView: View {
                         }
                 )
 
+                aspectRatioGuide
                 gridOverlay
                 levelOverlay
+                if let progress = camera.longExposureProgress {
+                    longExposureOverlay(progress: progress)
+                }
                 if camera.isHistogramEnabled {
                     histogramOverlay
                 }
@@ -69,6 +73,8 @@ struct ContentView: View {
                         Spacer()
                         Text(toastMessage)
                             .font(.subheadline.bold())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 10)
@@ -82,17 +88,21 @@ struct ContentView: View {
         .tint(accent)
         .onAppear {
             camera.isSilentShutterEnabled = settingsStore.isSilentShutterEnabled
+            camera.aspectRatio = settingsStore.aspectRatio
             if lastPhotoImage == nil {
                 lastPhotoImage = AppPhotoStore.latestImage()
             }
             camera.start()
             level.start()
         }
-        .sheet(isPresented: $showsSettings) {
+        .fullScreenCover(isPresented: $showsSettings) {
             SettingsView(store: settingsStore, camera: camera)
         }
-        .sheet(isPresented: $showsGallery) {
+        .fullScreenCover(isPresented: $showsGallery) {
             GalleryView(accent: accent)
+        }
+        .onChange(of: settingsStore.aspectRatio) { newValue in
+            camera.aspectRatio = newValue
         }
         .onChange(of: camera.capturedPhoto?.id) { _ in
             handleCapturedPhoto()
@@ -174,6 +184,8 @@ struct ContentView: View {
 
             Text(camera.isManualExposure ? "M" : "AE")
                 .font(.caption.bold())
+                .lineLimit(1)
+                .fixedSize()
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(camera.isManualExposure ? accent : Color.green,
@@ -181,6 +193,9 @@ struct ContentView: View {
                 .foregroundStyle(.black)
             Text("\(camera.currentShutterSpeedText)  \(camera.currentISOText)")
                 .font(.system(.caption, design: .monospaced).bold())
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .fixedSize()
                 .foregroundStyle(.white)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
@@ -236,6 +251,8 @@ struct ContentView: View {
                     camera.selectLens(lens)
                 }
                 .font(.caption.bold())
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
                 .frame(width: 40, height: 40)
                 .background(
                     camera.selectedLensID == lens.id
@@ -313,6 +330,54 @@ struct ContentView: View {
 
     // MARK: - オーバーレイ
 
+    /// 選択中の比率で切り取られる範囲を示すガイド（範囲外を暗くする）。
+    private var aspectRatioGuide: some View {
+        GeometryReader { geometry in
+            if let target = settingsStore.aspectRatio.widthOverHeight {
+                let size = geometry.size
+                let rect: CGRect
+                if size.width / size.height > target {
+                    let width = size.height * target
+                    rect = CGRect(x: (size.width - width) / 2, y: 0,
+                                  width: width, height: size.height)
+                } else {
+                    let height = size.width / target
+                    rect = CGRect(x: 0, y: (size.height - height) / 2,
+                                  width: size.width, height: height)
+                }
+                ZStack {
+                    Path { path in
+                        path.addRect(CGRect(origin: .zero, size: size))
+                        path.addRect(rect)
+                    }
+                    .fill(Color.black.opacity(0.45), style: FillStyle(eoFill: true))
+                    Rectangle()
+                        .stroke(Color.white.opacity(0.8), lineWidth: 1)
+                        .frame(width: rect.width, height: rect.height)
+                        .position(x: rect.midX, y: rect.midY)
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+
+    private func longExposureOverlay(progress: Double) -> some View {
+        VStack(spacing: 12) {
+            ProgressView(value: progress)
+                .progressViewStyle(.circular)
+                .tint(accent)
+                .scaleEffect(1.6)
+            Text("長時間露光中 \(camera.currentShutterSpeedText)")
+                .font(.subheadline.bold())
+                .foregroundStyle(.white)
+                .lineLimit(1)
+        }
+        .padding(24)
+        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
+        .allowsHitTesting(false)
+    }
+
     private var gridOverlay: some View {
         GeometryReader { geometry in
             Path { path in
@@ -389,6 +454,8 @@ struct ContentView: View {
                 Text("\(camera.currentShutterSpeedText)   \(camera.currentISOText)")
             }
             .font(.system(.footnote, design: settingsStore.timestampFont.swiftUIDesign).bold())
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
             .foregroundStyle(settingsStore.timestampColor)
             .shadow(color: settingsStore.timestampColor.opacity(0.8), radius: 4)
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -431,6 +498,7 @@ struct ContentView: View {
                         camera.isHistogramEnabled.toggle()
                     }
                     formatMenu
+                    aspectRatioMenu
                 }
                 .padding(.horizontal, 2)
             }
@@ -499,10 +567,37 @@ struct ContentView: View {
                             action: @escaping () -> Void) -> some View {
         Button(title, action: action)
             .font(.caption.bold())
+            .lineLimit(1)
+            .fixedSize()
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .background(isOn ? accent : Color.white.opacity(0.18), in: Capsule())
             .foregroundStyle(isOn ? .black : .white)
+    }
+
+    private var aspectRatioMenu: some View {
+        Menu {
+            ForEach(PhotoAspectRatio.allCases) { ratio in
+                Button {
+                    settingsStore.aspectRatio = ratio
+                } label: {
+                    if settingsStore.aspectRatio == ratio {
+                        Label(ratio.label, systemImage: "checkmark")
+                    } else {
+                        Text(ratio.label)
+                    }
+                }
+            }
+        } label: {
+            Text("比率 \(settingsStore.aspectRatio.label)")
+                .font(.caption.bold())
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Color.white.opacity(0.18), in: Capsule())
+                .foregroundStyle(.white)
+        }
     }
 
     private var formatMenu: some View {
@@ -522,6 +617,8 @@ struct ContentView: View {
         } label: {
             Text(camera.isSilentShutterEnabled ? "JPEG（無音）" : camera.captureFormat.label)
                 .font(.caption.bold())
+                .lineLimit(1)
+                .fixedSize()
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
                 .background(Color.white.opacity(0.18), in: Capsule())
@@ -553,7 +650,9 @@ struct ContentView: View {
             Text(valueText)
                 .font(.system(.subheadline, design: .monospaced).bold())
                 .foregroundStyle(accent)
-                .frame(width: 76, alignment: .trailing)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .frame(width: 88, alignment: .trailing)
         }
     }
 
@@ -584,7 +683,9 @@ struct ContentView: View {
             Text(valueText)
                 .font(.system(.subheadline, design: .monospaced).bold())
                 .foregroundStyle(accent)
-                .frame(width: 76, alignment: .trailing)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .frame(width: 88, alignment: .trailing)
         }
     }
 
@@ -636,6 +737,12 @@ struct SettingsView: View {
                         .tint(store.accentColor)
                     Toggle("撮影後にプレビュー", isOn: $store.previewAfterCapture)
                         .tint(store.accentColor)
+                    Picker("撮影比率", selection: $store.aspectRatio) {
+                        ForEach(PhotoAspectRatio.allCases) { ratio in
+                            Text(ratio.label).tag(ratio)
+                        }
+                    }
+                    .pickerStyle(.segmented)
                     Picker("保存先", selection: $store.saveDestination) {
                         ForEach(SaveDestination.allCases) { destination in
                             Text(destination.label).tag(destination)
@@ -668,6 +775,8 @@ struct SettingsView: View {
                             .font(.system(.body,
                                           design: store.timestampFont.swiftUIDesign).bold())
                             .foregroundStyle(store.timestampColor)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
                     }
                 } header: {
                     Text("タイムスタンプ")
@@ -777,17 +886,19 @@ struct GalleryView: View {
                                 Button {
                                     selected = photo
                                 } label: {
-                                    Group {
-                                        if let image = AppPhotoStore.image(for: photo) {
-                                            Image(uiImage: image)
-                                                .resizable()
-                                                .scaledToFill()
-                                        } else {
-                                            Color.white.opacity(0.1)
+                                    Color.clear
+                                        .aspectRatio(1, contentMode: .fit)
+                                        .overlay {
+                                            if let image = AppPhotoStore.image(for: photo) {
+                                                Image(uiImage: image)
+                                                    .resizable()
+                                                    .scaledToFill()
+                                            } else {
+                                                Color.white.opacity(0.1)
+                                            }
                                         }
-                                    }
-                                    .aspectRatio(1, contentMode: .fill)
-                                    .clipped()
+                                        .clipped()
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -803,7 +914,7 @@ struct GalleryView: View {
                     Button("完了") { dismiss() }
                 }
             }
-            .sheet(item: $selected) { photo in
+            .fullScreenCover(item: $selected) { photo in
                 InAppPhotoDetailView(photo: photo, accent: accent) {
                     photos = AppPhotoStore.loadAll()
                 }
@@ -834,6 +945,8 @@ struct InAppPhotoDetailView: View {
                 }
                 Text("\(photo.shutterSpeedText)   \(photo.isoText)   \(photo.lensText)")
                     .font(.system(.subheadline, design: .monospaced))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
                     .foregroundStyle(.secondary)
                 if let message {
                     Text(message)

@@ -71,7 +71,7 @@ enum StampRenderer {
     }
 
     /// EXIF の向きをピクセルに反映し、描画座標と見た目を一致させる。
-    private static func normalized(_ image: UIImage) -> UIImage {
+    static func normalized(_ image: UIImage) -> UIImage {
         guard image.imageOrientation != .up else { return image }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -80,6 +80,51 @@ enum StampRenderer {
         return renderer.image { _ in
             image.draw(in: CGRect(origin: .zero, size: image.size))
         }
+    }
+}
+
+/// 撮影比率に合わせて中央クロップする。
+enum ImageCropper {
+    static func crop(_ image: UIImage, to ratio: PhotoAspectRatio) -> UIImage {
+        guard let target = ratio.widthOverHeight else { return image }
+        let base = StampRenderer.normalized(image)
+        let size = base.size
+        guard size.width > 0, size.height > 0 else { return image }
+        let current = size.width / size.height
+        let cropSize: CGSize
+        if current > target {
+            cropSize = CGSize(width: size.height * target, height: size.height)
+        } else {
+            cropSize = CGSize(width: size.width, height: size.width / target)
+        }
+        let rect = CGRect(x: (size.width - cropSize.width) / 2,
+                          y: (size.height - cropSize.height) / 2,
+                          width: cropSize.width, height: cropSize.height)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: cropSize, format: format)
+        return renderer.image { _ in
+            base.draw(at: CGPoint(x: -rect.origin.x, y: -rect.origin.y))
+        }
+    }
+
+    /// CIImage 版（無音・長時間露光フレーム用）。extent 原点は保持する。
+    static func crop(_ image: CIImage, to ratio: PhotoAspectRatio) -> CIImage {
+        guard let target = ratio.widthOverHeight else { return image }
+        let extent = image.extent
+        guard extent.width > 0, extent.height > 0 else { return image }
+        let current = extent.width / extent.height
+        let cropSize: CGSize
+        if current > target {
+            cropSize = CGSize(width: extent.height * target, height: extent.height)
+        } else {
+            cropSize = CGSize(width: extent.width, height: extent.width / target)
+        }
+        let rect = CGRect(x: extent.origin.x + (extent.width - cropSize.width) / 2,
+                          y: extent.origin.y + (extent.height - cropSize.height) / 2,
+                          width: cropSize.width, height: cropSize.height)
+        return image.cropped(to: rect)
     }
 }
 

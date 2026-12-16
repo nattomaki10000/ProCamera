@@ -69,6 +69,10 @@ final class CameraManager: NSObject, ObservableObject {
     /// デフォルトは無音。設定画面で変更でき、SettingsStore と同期される。
     @Published var isSilentShutterEnabled = true
     @Published var captureFormat: CaptureFormat = .jpeg
+    /// 撮影比率。SettingsStore と同期される。
+    @Published var aspectRatio: PhotoAspectRatio = .full
+    /// 長時間露光（スタッキング）の進捗 0.0〜1.0。撮影中でなければ nil。
+    @Published private(set) var longExposureProgress: Double?
     @Published private(set) var supportsRAW = false
     @Published private(set) var supportsProRAW = false
 
@@ -99,10 +103,20 @@ final class CameraManager: NSObject, ObservableObject {
     }
     private var pendingCapture: PendingCapture?
 
+    // 長時間露光スタッキングの状態（videoQueue 上でのみ触る）。
+    private var longExposureAccumulator: CIImageAccumulator?
+    private var longExposureFrameCount = 0
+    private var longExposureStart: Date?
+    private var longExposureDuration: Double = 0
+    private var longExposureGainEV: Double = 0
+    private var longExposureShutterText = ""
+    private var longExposureISOText = ""
+    private var lastLongExposureProgress: Double = -1
+
     private static let standardShutterSpeeds: [Double] = [
         1.0 / 4000, 1.0 / 2000, 1.0 / 1000, 1.0 / 500, 1.0 / 250,
         1.0 / 125, 1.0 / 60, 1.0 / 30, 1.0 / 15, 1.0 / 8,
-        1.0 / 4, 1.0 / 2, 1.0
+        1.0 / 4, 1.0 / 2, 1.0, 2.0, 3.0, 5.0
     ]
 
     private static let standardISOs: [Float] = [
@@ -365,8 +379,11 @@ final class CameraManager: NSObject, ObservableObject {
         let minDuration = CMTimeGetSeconds(format.minExposureDuration)
         let maxDuration = CMTimeGetSeconds(format.maxExposureDuration)
 
+        // 機種の最大露出時間（多くは1秒前後）を超えるSSは、
+        // フレームを重ねる長時間露光スタッキングで実現するため残す。
+        _ = maxDuration
         availableShutterSpeeds = Self.standardShutterSpeeds.filter {
-            $0 >= minDuration * 0.99 && $0 <= maxDuration * 1.01
+            $0 >= minDuration * 0.99
         }
         if availableShutterSpeeds.isEmpty {
             availableShutterSpeeds = [min(max(1.0 / 125, minDuration), maxDuration)]
@@ -550,11 +567,17 @@ final class CameraManager: NSObject, ObservableObject {
     // MARK: - 撮影
 
     func capturePhoto() {
+        guard longExposureProgress == nil else { return }
         guard session.isRunning else {
             publishError("カメラがまだ起動していません。少し待ってからもう一度お試しください。")
             return
         }
-        if isSilentShutterEnabled {
+        if let seconds = selectedShutterSpeed, isManualExposure,
+           let device = currentDevice,
+           seconds > CMTimeGetSeconds(device.activeFormat.maxExposureDuration) + 0.05 {
+            // 機種の最大露出時間を超えるSSはスタッキングで撮る（無音・RAW不可）。
+            startLongExposure(seconds: seconds, device: device)
+        } else if isSilentShutterEnabled {
             if isFlashEnabled, let device = currentDevice, device.hasTorch {
                 setTorch(on: true, device: device)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
@@ -651,6 +674,114 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
+    // MARK: - 長時間露光スタッキング
+
+    private func startLongExposure(seconds: Double, device: AVCaptureDevice) {
+        let deviceMax = CMTimeGetSeconds(device.activeFormat.maxExposureDuration)
+        longExposureShutterText = ExposureFormat.shutterSpeedText(seconds: seconds)
+        longExposureISOText = currentISOText
+        // 1フレームの露出は機種上限まで。不足分は最後にEV補正で持ち上げる。
+        longExposureGainEV = deviceMax > 0 ? log2(seconds / deviceMax) : 0
+        longExposureDuration = seconds
+        longExposureFrameCount = 0
+        longExposureAccumulator = nil
+        lastLongExposureProgress = -1
+        longExposureProgress = 0
+        videoQueue.async { [weak self] in
+            self?.longExposureStart = Date()
+        }
+    }
+
+    /// videoQueue 上で呼ばれる。フレームを平均化して蓄積し、時間経過で完了する。
+    private func accumulateLongExposureFrame(_ frame: CIImage) {
+        guard let start = longExposureStart else { return }
+        let elapsed = Date().timeIntervalSince(start)
+        let progress = min(elapsed / longExposureDuration, 1.0)
+        if progress - lastLongExposureProgress > 0.02 || progress >= 1.0 {
+            lastLongExposureProgress = progress
+            DispatchQueue.main.async { [weak self] in
+                self?.longExposureProgress = progress
+            }
+        }
+
+        if longExposureAccumulator == nil {
+            longExposureAccumulator = CIImageAccumulator(
+                extent: frame.extent, format: .RGBAf)
+        }
+        guard let accumulator = longExposureAccumulator else { return }
+        let count = longExposureFrameCount
+        if count == 0 {
+            accumulator.setImage(frame)
+        } else {
+            let keep = Double(count) / Double(count + 1)
+            let add = 1.0 / Double(count + 1)
+            let scaledAccumulator = Self.scaled(accumulator.image(), by: keep)
+            let scaledFrame = Self.scaled(frame, by: add)
+            let sum = scaledFrame.applyingFilter("CIAdditionCompositing", parameters: [
+                kCIInputBackgroundImageKey: scaledAccumulator
+            ])
+            accumulator.setImage(sum.cropped(to: frame.extent))
+        }
+        longExposureFrameCount += 1
+
+        if elapsed >= longExposureDuration {
+            finishLongExposure()
+        }
+    }
+
+    private static func scaled(_ image: CIImage, by factor: Double) -> CIImage {
+        let f = CGFloat(factor)
+        return image.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: f, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: f, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: f, w: 0),
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1)
+        ])
+    }
+
+    private func finishLongExposure() {
+        let accumulator = longExposureAccumulator
+        let gainEV = longExposureGainEV
+        let shutterText = longExposureShutterText
+        let isoText = longExposureISOText
+        longExposureAccumulator = nil
+        longExposureStart = nil
+        longExposureFrameCount = 0
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.longExposureProgress = nil
+            guard let result = accumulator?.image() else {
+                self.publishError("長時間露光のフレームを取得できませんでした。")
+                return
+            }
+            var image = result
+            if gainEV > 0.01 {
+                image = image.applyingFilter("CIExposureAdjust", parameters: [
+                    kCIInputEVKey: gainEV
+                ])
+            }
+            if self.cameraPosition == .front {
+                image = image.transformed(by: CGAffineTransform(
+                    a: -1, b: 0, c: 0, d: 1, tx: image.extent.width, ty: 0))
+            }
+            image = ImageCropper.crop(image, to: self.aspectRatio)
+            guard let cgImage = self.ciContext.createCGImage(image, from: image.extent) else {
+                self.publishError("長時間露光の画像化に失敗しました。")
+                return
+            }
+            self.capturedPhoto = CapturedPhotoData(
+                rawImage: UIImage(cgImage: cgImage),
+                dngData: nil,
+                format: .jpeg,
+                timestamp: Date(),
+                shutterSpeedText: shutterText,
+                isoText: isoText,
+                lensText: self.selectedLens?.stampText ?? ""
+            )
+        }
+    }
+
     /// 無音シャッター: 写真撮影を行わず、最新ビデオフレームを画像化する。
     /// シャッター音は鳴らないが、解像度はビデオフレーム相当になる。
     private func captureSilentFrame() {
@@ -663,7 +794,8 @@ final class CameraManager: NSObject, ObservableObject {
             ? frame?.transformed(by: CGAffineTransform(
                 a: -1, b: 0, c: 0, d: 1, tx: frame?.extent.width ?? 0, ty: 0))
             : frame
-        guard let frame = unmirrored,
+        let cropped = unmirrored.map { ImageCropper.crop($0, to: aspectRatio) }
+        guard let frame = cropped,
               let cgImage = ciContext.createCGImage(frame, from: frame.extent) else {
             publishError("フレームを取得できませんでした。少し待ってからもう一度お試しください。")
             return
@@ -744,7 +876,7 @@ extension CameraManager: AVCapturePhotoCaptureDelegate {
                 return
             }
             self.capturedPhoto = CapturedPhotoData(
-                rawImage: image,
+                rawImage: ImageCropper.crop(image, to: self.aspectRatio),
                 dngData: pending.dngData,
                 format: pending.format,
                 timestamp: pending.date,
@@ -768,6 +900,10 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         latestFrameLock.lock()
         latestFrame = rawImage
         latestFrameLock.unlock()
+
+        if longExposureStart != nil {
+            accumulateLongExposureFrame(rawImage)
+        }
 
         if isHistogramEnabled {
             updateHistogram(from: pixelBuffer)

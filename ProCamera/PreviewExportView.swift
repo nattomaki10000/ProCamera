@@ -87,6 +87,8 @@ struct PreviewExportView: View {
                 ) {
                     ForEach(settings.lines(for: photo), id: \.self) { line in
                         Text(line)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
                     }
                 }
                 .font(.system(.subheadline, design: settings.font.swiftUIDesign).bold())
