@@ -67,6 +67,9 @@ struct ContentView: View {
                     lensRow
                     bottomBar
                 }
+                // 長時間露光中はレンズ・カメラ・設定・スライダーを
+                // 触れないようにする（途中で変えると蓄積がずれる）。
+                .disabled(camera.longExposureProgress != nil)
 
                 if let toastMessage {
                     VStack {

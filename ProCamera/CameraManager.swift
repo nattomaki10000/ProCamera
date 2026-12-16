@@ -114,6 +114,10 @@ final class CameraManager: NSObject, ObservableObject {
     private var longExposureGainEV: Double = 0
     private var longExposureShutterText = ""
     private var longExposureISOText = ""
+    // 撮影開始時点の比率とカメラ向き。途中で設定が変わっても
+    // 蓄積したフレームに対しては開始時点の値で仕上げる。
+    private var longExposureAspectRatio: PhotoAspectRatio = .full
+    private var longExposureIsFrontCamera = false
     private var lastLongExposureProgress: Double = -1
 
     private static let standardShutterSpeeds: [Double] = [
@@ -683,6 +687,8 @@ final class CameraManager: NSObject, ObservableObject {
         let deviceMax = CMTimeGetSeconds(device.activeFormat.maxExposureDuration)
         longExposureShutterText = ExposureFormat.shutterSpeedText(seconds: seconds)
         longExposureISOText = currentISOText
+        longExposureAspectRatio = aspectRatio
+        longExposureIsFrontCamera = cameraPosition == .front
         // 1フレームの露出は機種上限まで。不足分は最後にEV補正で持ち上げる。
         longExposureGainEV = deviceMax > 0 ? log2(seconds / deviceMax) : 0
         longExposureDuration = seconds
@@ -712,6 +718,13 @@ final class CameraManager: NSObject, ObservableObject {
                 extent: frame.extent, format: .RGBAf)
         }
         guard let accumulator = longExposureAccumulator else { return }
+        // 途中でフレームサイズが変わった場合はそのフレームを捨てる。
+        guard frame.extent == accumulator.extent else {
+            if elapsed >= longExposureDuration {
+                finishLongExposure()
+            }
+            return
+        }
         let count = longExposureFrameCount
         if count == 0 {
             accumulator.setImage(frame)
@@ -747,6 +760,8 @@ final class CameraManager: NSObject, ObservableObject {
         let gainEV = longExposureGainEV
         let shutterText = longExposureShutterText
         let isoText = longExposureISOText
+        let aspectRatio = longExposureAspectRatio
+        let isFrontCamera = longExposureIsFrontCamera
         longExposureAccumulator = nil
         longExposureStart = nil
         longExposureFrameCount = 0
@@ -764,11 +779,11 @@ final class CameraManager: NSObject, ObservableObject {
                     kCIInputEVKey: gainEV
                 ])
             }
-            if self.cameraPosition == .front {
+            if isFrontCamera {
                 image = image.transformed(by: CGAffineTransform(
                     a: -1, b: 0, c: 0, d: 1, tx: image.extent.width, ty: 0))
             }
-            image = ImageCropper.crop(image, to: self.aspectRatio)
+            image = ImageCropper.crop(image, to: aspectRatio)
             guard let cgImage = self.ciContext.createCGImage(image, from: image.extent) else {
                 self.publishError("長時間露光の画像化に失敗しました。")
                 return
