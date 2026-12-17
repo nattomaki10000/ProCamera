@@ -119,6 +119,8 @@ final class CameraManager: NSObject, ObservableObject {
     private var longExposureAspectRatio: PhotoAspectRatio = .full
     private var longExposureIsFrontCamera = false
     private var lastLongExposureProgress: Double = -1
+    /// 見張りタイマーが古い撮影に対して働かないようにする世代番号。
+    private var longExposureGeneration = 0
 
     private static let standardShutterSpeeds: [Double] = [
         1.0 / 4000, 1.0 / 2000, 1.0 / 1000, 1.0 / 500, 1.0 / 250,
@@ -206,6 +208,23 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
+    /// 着信などでセッションが中断されたら、終わったときに再開する。
+    /// 中断中はフレームが来ないため、長時間露光は見張りタイマー側で
+    /// 打ち切って操作不能のまま残らないようにする。
+    private func observeSessionInterruptions() {
+        NotificationCenter.default.addObserver(
+            forName: AVCaptureSession.interruptionEndedNotification,
+            object: session, queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.sessionQueue.async {
+                if !self.session.isRunning {
+                    self.session.startRunning()
+                }
+            }
+        }
+    }
+
     /// sessionQueue 上で実行すること。
     private func configureSession() {
         session.beginConfiguration()
@@ -245,6 +264,7 @@ final class CameraManager: NSObject, ObservableObject {
 
         session.commitConfiguration()
         isConfigured = true
+        observeSessionInterruptions()
 
         let lenses = devices.map(Self.lensOption(for:))
         let (rawSupported, proRawSupported) = refreshRawSupport()
@@ -696,8 +716,19 @@ final class CameraManager: NSObject, ObservableObject {
         longExposureAccumulator = nil
         lastLongExposureProgress = -1
         longExposureProgress = 0
+        longExposureGeneration += 1
+        let generation = longExposureGeneration
         videoQueue.async { [weak self] in
             self?.longExposureStart = Date()
+        }
+        // 着信やバックグラウンド移行でフレームが止まると、完了判定が
+        // 走らず進捗表示と操作ロックが残り続ける。予定時間を過ぎても
+        // 終わっていなければ、ここで仕上げてロックを解く。
+        videoQueue.asyncAfter(deadline: .now() + seconds + 2.0) { [weak self] in
+            guard let self,
+                  self.longExposureGeneration == generation,
+                  self.longExposureStart != nil else { return }
+            self.finishLongExposure()
         }
     }
 

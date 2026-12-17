@@ -170,7 +170,7 @@ struct ContentView: View {
     // MARK: - 上部バー
 
     private var topBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             // フラッシュ ON/OFF（左上）
             Button {
                 camera.isFlashEnabled.toggle()
@@ -189,7 +189,7 @@ struct ContentView: View {
                 .font(.caption.bold())
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-                .frame(width: 34, height: 22)
+                .frame(width: 32, height: 22)
                 .background(camera.isManualExposure ? accent : Color.green,
                             in: Capsule())
                 .foregroundStyle(.black)
@@ -199,7 +199,7 @@ struct ContentView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
                 .foregroundStyle(.white)
-                .frame(width: 148, height: 22)
+                .frame(width: 126, height: 22)
                 .background(Color.black.opacity(0.35), in: Capsule())
 
             Spacer()
@@ -504,8 +504,8 @@ struct ContentView: View {
     /// 調整パネル。上から下スワイプで表示、下から上スワイプで消える。
     private var adjustmentPanel: some View {
         VStack(spacing: 12) {
-            // フェーズ3機能のトグル列
-            ScrollView(.horizontal, showsIndicators: false) {
+            // フェーズ3機能のトグル列（画面幅に収まるよう2段）
+            VStack(spacing: 8) {
                 HStack(spacing: 8) {
                     toggleChip("AE", isOn: !camera.isManualExposure) {
                         camera.applyAutoExposure()
@@ -528,14 +528,18 @@ struct ContentView: View {
                     toggleChip("ピーキング", isOn: camera.isFocusPeakingEnabled) {
                         camera.isFocusPeakingEnabled.toggle()
                     }
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 8) {
                     toggleChip("ヒストグラム", isOn: camera.isHistogramEnabled) {
                         camera.isHistogramEnabled.toggle()
                     }
                     formatMenu
                     aspectRatioMenu
+                    Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 2)
             }
+            .frame(maxWidth: .infinity)
 
             exposureSlider(
                 title: "SS",
@@ -583,7 +587,8 @@ struct ContentView: View {
                     }
                 }
         }
-        .padding(16)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 14)
         .frame(maxWidth: .infinity)
         .background(Color.black.opacity(0.65))
         .clipped()
@@ -689,7 +694,7 @@ struct ContentView: View {
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
-                .frame(width: 88, height: 24, alignment: .trailing)
+                .frame(width: 80, height: 24, alignment: .trailing)
         }
     }
 
@@ -723,7 +728,7 @@ struct ContentView: View {
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
-                .frame(width: 88, height: 24, alignment: .trailing)
+                .frame(width: 80, height: 24, alignment: .trailing)
         }
     }
 
